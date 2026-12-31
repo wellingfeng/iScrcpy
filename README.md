@@ -4,34 +4,9 @@ Windows 原生、**零 iOS App、免签名、免 Mac** 的 iOS / iPadOS 纯 USB 
 
 ## 演示预览
 
-> 以下演示均为 Windows 11 真机 USB 直连 iPad 实录，已对设备名称、序列号/UDID、IP 地址及桌面相册/定位等敏感信息做模糊脱敏处理。
+> 以下演示为 Windows 11 真机 USB 直连 iPad 实录，已对设备名称及桌面相册/定位等敏感信息做模糊脱敏处理。
 
-![ScrcpyForiOS 命令行一键启动与 iPad 实机反控演示](docs/assets/demo-1-cli-launch.gif)
-
-<details>
-<summary>查看更多演示版本（共 4 套，可按需切换主图）</summary>
-
-### 1. 终端一键启动 + 桌面滑屏与计算器点按（默认主图）
-展示从 PowerShell 执行 `.\target\release\iscrcpy.exe` 到自动弹出 D3D11 投屏窗口、左右翻页、点击计算器及底部 Home 条上滑返桌面全流程：
-
-![方案 1：终端启动与桌面交互](docs/assets/demo-1-cli-launch.gif)
-
-### 2. 紧凑投屏窗口特写 + 控制中心亮度跟手拖动
-聚焦投屏窗口本体，依次演示快速启动出画、主屏翻页、计算器交互、底部上滑返桌面、右上角下拉控制中心并实时拖动亮度条：
-
-![方案 2：紧凑窗口特写与控制中心](docs/assets/demo-2-window-showcase.gif)
-
-### 3. 左右分屏：实时日志 + Windows 实体键盘输入
-左侧实时显示 USB 握手与解码日志，右侧同步演示通过虚拟 USB 硬件键盘（`mainKeyboard`）直接向 iPad 计算器键入算式及原生边缘手势：
-
-![方案 3：分屏日志与实体键盘输入](docs/assets/demo-3-side-by-side-keyboard.gif)
-
-### 4. 轻量极速纯净版（推荐低带宽/快速加载）
-紧凑单窗极速启动，1.5 秒内出画，展示翻页、计算器点按、原生上滑返桌面与控制中心下拉：
-
-![方案 4：轻量极速纯净版](docs/assets/demo-4-minimal-fast.gif)
-
-</details>
+![ScrcpyForiOS 纯 USB 实时投屏与 iPad 反控演示](docs/assets/demo.gif)
 
 ---
 
