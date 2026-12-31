@@ -932,7 +932,7 @@ pub fn activate_and_open_quicktime(serial: &str) -> Result<ActivatedQuickTimeUsb
         return Err(IscrcpyError::Video(
             "尚未为当前 iOS 设备安装 libusb-win32 逐设备 USB 滤镜驱动（QuickTime 纯 USB 投屏前置条件）。\n\
              请在管理员 PowerShell 中一次性运行：\n\
-             powershell -ExecutionPolicy Bypass -File D:\\ScrcpyForiOS\\scripts\\install-usb-filter.ps1"
+             iscrcpy driver install（或 powershell -ExecutionPolicy Bypass -File scripts\\install-usb-filter.ps1）"
                 .into(),
         ));
     }
@@ -1263,9 +1263,8 @@ mod tests {
 
     #[test]
     fn framer_and_protocol_pass_real_apple_fixtures_if_present() {
-        let fixture_dir = std::path::Path::new(
-            r"D:\ScrcpyForiOS\.ultragamestudio\docs\reading\quicktime_video_hack\screencapture\packet\fixtures",
-        );
+        let fixture_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.ultragamestudio/docs/reading/quicktime_video_hack/screencapture/packet/fixtures");
         if !fixture_dir.is_dir() {
             return;
         }

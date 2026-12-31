@@ -3,7 +3,8 @@ name = "iscrcpy-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "scrcpy-like CLI for fast, zero-app iOS USB screen mirroring and control on Windows"
+repository.workspace = true
+description = "iScrcpy (iOS Screen Copy) — fast, zero-app iOS USB screen mirroring and control CLI on Windows"
 
 [[bin]]
 name = "iscrcpy"

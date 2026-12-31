@@ -1,4 +1,4 @@
-# ScrcpyForiOS (`iScrcpy`)
+# iScrcpy (iOS Screen Copy)
 
 Windows 原生、**零 iOS App、免签名、免 Mac** 的 iOS / iPadOS 纯 USB 60 FPS 实时投屏与高速反控工具及开源 SDK（Rust + C ABI），设计目标类比 Android [scrcpy](https://github.com/genymobile/scrcpy)。
 
@@ -6,7 +6,7 @@ Windows 原生、**零 iOS App、免签名、免 Mac** 的 iOS / iPadOS 纯 USB 
 
 > 以下演示为 Windows 11 真机 USB 直连 iPad 实录，已对设备名称及桌面相册/定位等敏感信息做模糊脱敏处理。
 
-![ScrcpyForiOS 纯 USB 实时投屏与 iPad 反控演示](docs/assets/demo.gif)
+![iScrcpy (iOS Screen Copy) 纯 USB 实时投屏与 iPad 反控演示](docs/assets/demo.gif)
 
 ---
 

@@ -3,7 +3,8 @@ name = "iscrcpy-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Native Windows Direct3D 11 zero-copy NV12/BGRA low-latency renderer and interactive input window for iScrcpy"
+repository.workspace = true
+description = "iScrcpy (iOS Screen Copy) — native Windows Direct3D 11 zero-copy NV12/BGRA low-latency renderer and interactive input window"
 
 [dependencies]
 iscrcpy-core = { path = "../iscrcpy-core" }

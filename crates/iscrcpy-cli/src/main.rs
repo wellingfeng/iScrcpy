@@ -55,7 +55,7 @@ impl From<VideoModeArg> for VideoBackendKind {
 #[command(
     name = "iscrcpy",
     version,
-    about = "ScrcpyForiOS — Windows 原生高速 iOS 纯 USB 投屏与反控工具（零 iOS App / 零 AirPlay / 60 FPS）"
+    about = "iScrcpy (iOS Screen Copy) — Windows 原生高速 iOS 纯 USB 投屏与反控工具（零 iOS App / 零 AirPlay / 60 FPS）"
 )]
 struct Cli {
     /// 指定目标设备 UDID（默认自动选择首台 USB 连接的 iOS 设备）

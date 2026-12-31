@@ -1,4 +1,4 @@
-# ScrcpyForiOS 架构与协议设计
+# iScrcpy (iOS Screen Copy) 架构与协议设计
 
 ## 1. 实机协议勘测结论（iPad mini 7 / iOS 26.5）
 
