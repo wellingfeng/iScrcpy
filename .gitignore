@@ -1,0 +1,70 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local workspace / AI agent / temporary automation files
+.ultragamestudio/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.windsurf/
+
+# IDE & Editor files
+.vscode/
+.idea/
+.vs/
+*.suo
+*.user
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python cache & virtual environments (bindings/python)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# iOS / Xcode / signing & local credentials (avoid leaking secrets)
+agent-ios/build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.dSYM/
+*.mobileprovision
+*.p12
+*.cer
+*.pem
+*.key
+.env
+.env.*
+*.local
+
+# Logs, dumps, raw streams, and local test captures
+*.log
+*.dmp
+*.tmp
+*.bak
+*.h264
+*.h265
+*.hevc
+*.mp4
+*.mkv
+*.avi
+*.yuv
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.webp
+
+# Keep documentation / README media assets
+!docs/assets/
+!docs/assets/**

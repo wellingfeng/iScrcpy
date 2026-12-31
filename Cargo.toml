@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/iscrcpy-core",
+    "crates/iscrcpy-render",
+    "crates/iscrcpy-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+plist = "1.8"
+uuid = { version = "1", features = ["v4"] }
+clap = { version = "4.5", features = ["derive"] }
+png = "0.17"
+mdns-sd = "0.21"
+if-addrs = "0.15"
+rust-airplay = "0.3.2"
+idevice = { version = "0.1.69", default-features = false, features = [
+    "rustcrypto",
+    "usbmuxd",
+    "pair",
+    "amfi",
+    "mobile_image_mounter",
+    "tss",
+    "core_device_proxy",
+    "rsd",
+    "tunnel_tcp_stack",
+    "core_device",
+    "display_stream",
+    "dvt",
+    "screenshotr",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = false

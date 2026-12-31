@@ -1,0 +1,19 @@
+[package]
+name = "iscrcpy-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "scrcpy-like CLI for fast, zero-app iOS USB screen mirroring and control on Windows"
+
+[[bin]]
+name = "iscrcpy"
+path = "src/main.rs"
+
+[dependencies]
+iscrcpy-core = { path = "../iscrcpy-core" }
+iscrcpy-render = { path = "../iscrcpy-render" }
+clap.workspace = true
+tokio.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde_json.workspace = true

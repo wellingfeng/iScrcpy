@@ -1,0 +1,111 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build:
+    name: Build & Package iscrcpy.exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.RUST_TARGET }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.RUST_TARGET }}
+
+      - name: Build release workspace
+        run: cargo build --release --locked --workspace --target ${{ env.RUST_TARGET }}
+
+      - name: Smoke test iscrcpy.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "target/${env:RUST_TARGET}/release/iscrcpy.exe"
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $targetDir = "target/${env:RUST_TARGET}/release"
+          $stage = "dist/iscrcpy-windows-x86_64"
+
+          if (Test-Path "dist") { Remove-Item "dist" -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          Copy-Item "$targetDir/iscrcpy.exe" "$stage/iscrcpy.exe"
+          Copy-Item "$targetDir/iscrcpy_core.dll" "$stage/iscrcpy_core.dll"
+          Copy-Item "README.md" "$stage/README.md"
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/LICENSE" }
+
+          Copy-Item "scripts" "$stage/scripts" -Recurse
+          New-Item -ItemType Directory -Force -Path "$stage/drivers" | Out-Null
+          Copy-Item "drivers/libusb-win32" "$stage/drivers/libusb-win32" -Recurse
+
+          New-Item -ItemType Directory -Force -Path "$stage/bindings/include", "$stage/bindings/python" | Out-Null
+          Copy-Item "bindings/include/iscrcpy.h" "$stage/bindings/include/iscrcpy.h"
+          Copy-Item "bindings/python/example_control.py" "$stage/bindings/python/example_control.py"
+
+          Compress-Archive -Path $stage -DestinationPath "dist/iscrcpy-windows-x86_64.zip" -Force
+          Get-ChildItem -Recurse "dist" | Select-Object FullName, Length
+
+      - name: Upload portable zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iscrcpy-windows-x86_64
+          path: dist/iscrcpy-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload standalone iscrcpy.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iscrcpy-exe-standalone
+          path: target/${{ env.RUST_TARGET }}/release/iscrcpy.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on v* tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "dist/iscrcpy-windows-x86_64.zip" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag "dist/iscrcpy-windows-x86_64.zip" --generate-notes --title "iScrcpy $tag"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
