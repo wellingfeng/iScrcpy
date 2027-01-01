@@ -45,12 +45,14 @@ Windows 原生、**零 iOS App、免签名、免 Mac** 的 iOS / iPadOS 纯 USB 
 
 ### 下载预编译包
 
-仓库已配置 GitHub Actions（`.github/workflows/build-windows.yml`）：每次推送到任意分支、向 `main` 提交 PR 或手动运行 `Build Windows EXE` 工作流时，都会自动在 `windows-latest` 上构建并上传产物：
+可直接到 [GitHub Releases](https://github.com/wellingfeng/iScrcpy/releases) 下载最新构建：
 
-- `iscrcpy-windows-x86_64.zip`（推荐）：完整便携包，解压后保持目录结构直接运行其中的 `iscrcpy.exe` 即可（内含 `iscrcpy_core.dll`、`scripts/` 驱动安装卸载脚本与 `drivers/libusb-win32/` 驱动文件，缺驱动时一键提权安装功能依赖这些相对目录）。
-- `iscrcpy-exe-standalone`：单独的 `iscrcpy.exe`（不含驱动脚本时无法使用自动安装滤镜功能）。
+- `latest` Release：每次推送到 `main` 或手动运行 `Build Windows EXE` 工作流后自动构建并更新发布，包含：
+  - `iscrcpy-windows-x86_64.zip`（推荐）：完整便携包，解压后保持目录结构直接运行其中的 `iscrcpy.exe` 即可（内含 `iscrcpy_core.dll`、`scripts/` 驱动安装卸载脚本与 `drivers/libusb-win32/` 驱动文件，缺驱动时一键提权安装功能依赖这些相对目录）。
+  - `iscrcpy.exe`：单独的主程序文件（不含驱动脚本时无法使用自动安装滤镜功能）。
+- 推送 `v*` 格式的标签（如 `git tag v0.1.0 && git push origin v0.1.0`）会自动创建对应的正式版本 Release，同样附带上述 zip 与单文件 exe。
 
-推送 `v*` 格式的标签（如 `git tag v0.1.0 && git push origin v0.1.0`）还会自动创建 GitHub Release 并附带上述 zip 压缩包。
+推送到其它分支或向 `main` 提交 PR 也会触发 `windows-latest` 构建，并在对应 Actions 运行页面上传 30 天有效的 Artifacts（`iscrcpy-windows-x86_64` 与 `iscrcpy-exe-standalone`），不更新 Releases。
 
 ### 从源码构建
 

@@ -93,6 +93,34 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish rolling GitHub Release (non-PR, non-tag)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "latest"
+          $sha = "${{ github.sha }}"
+          $shortSha = $sha.Substring(0, 7)
+          $title = "iScrcpy latest ($shortSha)"
+          $notes = "每次构建自动更新此 Release（commit $sha）。`n`n- iscrcpy-windows-x86_64.zip：完整便携包（含 iscrcpy_core.dll、scripts 驱动脚本与 drivers 驱动文件，推荐下载，解压后直接运行 iscrcpy.exe）`n- iscrcpy.exe：单文件主程序（脱离便携包目录时无法自动安装 USB 滤镜驱动）"
+          git tag -f $tag $sha
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin $tag --force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --target $sha --title $title --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $tag --target $sha --title $title --notes $notes --latest
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release upload $tag "dist/iscrcpy-windows-x86_64.zip" "target/${env:RUST_TARGET}/release/iscrcpy.exe" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish GitHub Release on v* tags
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
@@ -103,9 +131,11 @@ jobs:
           $tag = "${{ github.ref_name }}"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/iscrcpy-windows-x86_64.zip" --clobber
+            gh release edit $tag --title "iScrcpy $tag" --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag "dist/iscrcpy-windows-x86_64.zip" --generate-notes --title "iScrcpy $tag"
+            gh release create $tag --title "iScrcpy $tag" --generate-notes --latest
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          gh release upload $tag "dist/iscrcpy-windows-x86_64.zip" "target/${env:RUST_TARGET}/release/iscrcpy.exe" --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
