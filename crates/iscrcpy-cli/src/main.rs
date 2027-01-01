@@ -3,11 +3,16 @@
 use std::io::{IsTerminal, Write};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use iscrcpy_core::config::AppConfig;
 use iscrcpy_core::control::CoreDeviceController;
 use iscrcpy_core::device::{DeviceInfo, connect_usb_tunnel, list_devices};
+use iscrcpy_core::input_map::KeymapProfile;
+use iscrcpy_core::macro_tool::{MacroFile, replay_macro};
 use iscrcpy_core::usb::driver::{
     ScriptExecOutcome, prompt_yes_no_dialog, run_powershell_script, show_error_dialog,
     show_warning_dialog,
@@ -19,8 +24,11 @@ use iscrcpy_core::usb::libusb0::{
 use iscrcpy_core::video::VideoBackendKind;
 use iscrcpy_core::video::airplay::select_lan_ipv4;
 use iscrcpy_core::video::screenshot::capture_single_png;
-use iscrcpy_core::{Session, SessionConfig};
-use iscrcpy_render::WindowConfig;
+use iscrcpy_core::{
+    Session, SessionConfig, SessionResources, control::ControlCommand, control::ControlHandle,
+    video::FrameMailbox,
+};
+use iscrcpy_render::{DeviceTab, TransferTarget, WindowConfig};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum VideoModeArg {
@@ -70,7 +78,7 @@ struct Cli {
     #[arg(long, global = true)]
     no_control: bool,
 
-    /// QuickTime 模式下同时采集 USB PCM 音频（默认关闭，保留 iPad/iPhone 扬声器发声）
+    /// 开启 USB PCM 音频采集并由 Windows 播放（默认关闭，保留 iPad/iPhone 扬声器发声；开启后 MP4 录制同步收录 AAC）
     #[arg(long, global = true)]
     qt_audio: bool,
 
@@ -98,13 +106,69 @@ struct Cli {
     #[arg(long, default_value_t = 60, global = true)]
     max_fps: u64,
 
-    /// 将收到的原始 H.264/HEVC Annex-B 码流同步录屏保存到指定路径
+    /// 启动时自动开始 MP4 录制到指定路径（也可在窗口中按 Alt+E 随时启停 MP4 录制）
     #[arg(short = 'r', long, global = true)]
     record: Option<PathBuf>,
 
     /// 窗口置顶
     #[arg(long, global = true)]
     always_on_top: bool,
+
+    /// 关闭 USB PCM 音频采集与 Windows WASAPI 播放（保留 iOS 设备扬声器发声）
+    #[arg(long, global = true)]
+    no_audio: bool,
+
+    /// 关闭断线自动重连
+    #[arg(long, global = true)]
+    no_reconnect: bool,
+
+    /// 忽略并禁止保存配置文件（%APPDATA%\iScrcpy\config.toml）
+    #[arg(long, global = true)]
+    no_config: bool,
+
+    /// 启动即进入全屏
+    #[arg(long, global = true)]
+    fullscreen: bool,
+
+    /// 启动即进入纯净无边框模式（适合 OBS 窗口采集）
+    #[arg(long, global = true)]
+    borderless: bool,
+
+    /// AMD CAS 风格锐化强度（0.0~1.0）
+    #[arg(long, global = true)]
+    sharpen: Option<f32>,
+
+    /// 键鼠映射配置 JSON（不指定时内置 FPS 方案，按 F8 启用/关闭）
+    #[arg(long, global = true)]
+    keymap: Option<PathBuf>,
+
+    /// 启动即启用键鼠映射
+    #[arg(long, global = true)]
+    keymap_enable: bool,
+
+    /// 隐藏状态 HUD
+    #[arg(long, global = true)]
+    no_hud: bool,
+
+    /// 启动即开启多设备同步控制
+    #[arg(long, global = true)]
+    sync: bool,
+
+    /// 仅打开单台设备（默认所有 USB 设备以标签页打开）
+    #[arg(long, global = true)]
+    single: bool,
+
+    /// 启用手柄映射（XInput → 虚拟触控）
+    #[arg(long, global = true)]
+    gamepad: bool,
+
+    /// 截屏保存目录（默认 screenshots）
+    #[arg(long, global = true)]
+    screenshot_dir: Option<PathBuf>,
+
+    /// 录屏与宏保存目录（默认 recordings）
+    #[arg(long, global = true)]
+    record_dir: Option<PathBuf>,
 
     /// 禁用启动时缺少纯 USB 滤镜驱动的自动安装提示弹窗（适合无人值守脚本）
     #[arg(long, global = true)]
@@ -158,6 +222,51 @@ enum Commands {
         serial: String,
         expected_qt_cfg: u8,
     },
+    /// 操作宏：回放 / 查看 JSON 宏文件
+    Macro {
+        #[command(subcommand)]
+        action: MacroAction,
+    },
+    /// 键鼠映射配置工具
+    Keymap {
+        #[command(subcommand)]
+        action: KeymapAction,
+    },
+    /// 通过 USB 上传并安装 .ipa 到设备
+    Install {
+        /// .ipa 文件路径
+        path: PathBuf,
+    },
+    /// 内部：无设备合成画面预览（用于界面/渲染冒烟测试）
+    #[command(hide = true, name = "preview")]
+    Preview {
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        #[arg(long, default_value_t = 720)]
+        height: u32,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum MacroAction {
+    /// 回放 JSON 操作宏
+    Replay {
+        file: PathBuf,
+        /// 回放倍速（1.0 为原速）
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
+        /// 循环次数（0 表示无限循环直到 Ctrl+C）
+        #[arg(long, default_value_t = 1)]
+        loops: u32,
+    },
+    /// 查看宏文件信息
+    Info { file: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum KeymapAction {
+    /// 导出内置 FPS 键鼠映射模板
+    Init { out: PathBuf },
 }
 
 #[derive(Subcommand, Debug)]
@@ -196,6 +305,18 @@ enum ControlAction {
     },
     /// 保存单张原生 PNG 截图
     Screenshot { out: PathBuf },
+    /// 音量加（Consumer HID）
+    VolumeUp,
+    /// 音量减（Consumer HID）
+    VolumeDown,
+    /// 静音切换（Consumer HID）
+    VolumeMute,
+    /// 拉下通知中心
+    Notification,
+    /// 按电源键
+    Power,
+    /// 将图片写入设备剪贴板
+    ClipboardImage { path: PathBuf },
 }
 
 fn main() {
@@ -249,6 +370,10 @@ fn main() {
             }
         }
         Some(Commands::FirewallHelp) => cmd_firewall_help(),
+        Some(Commands::Macro { action }) => rt.block_on(cmd_macro(cli.udid.as_deref(), action)),
+        Some(Commands::Keymap { action }) => cmd_keymap(action),
+        Some(Commands::Install { path }) => rt.block_on(cmd_install(cli.udid.as_deref(), path)),
+        Some(Commands::Preview { width, height }) => cmd_preview(&rt, &cli, *width, *height),
         Some(Commands::UsbSwitch { .. }) | Some(Commands::Driver { .. }) => unreachable!(),
         None => cmd_run_gui(&rt, &cli),
     };
@@ -915,6 +1040,25 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
             clockwise: !*ccw,
         },
         ControlAction::Screenshot { .. } => unreachable!(),
+        ControlAction::VolumeUp => ControlCommand::VolumeUp,
+        ControlAction::VolumeDown => ControlCommand::VolumeDown,
+        ControlAction::VolumeMute => ControlCommand::VolumeMute,
+        ControlAction::Notification => ControlCommand::NotificationCenter,
+        ControlAction::Power => ControlCommand::PowerButton,
+        ControlAction::ClipboardImage { path } => {
+            let data = match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("读取图片失败: {e}");
+                    return 1;
+                }
+            };
+            let uti = iscrcpy_core::transfer::image_uti_for_path(path);
+            ControlCommand::SetClipboardImage {
+                data,
+                uti: uti.to_string(),
+            }
+        }
     };
 
     let res = ctrl.execute(cmd).await;
@@ -943,7 +1087,8 @@ async fn cmd_bench(
         video_backend: cli.video.into(),
         enable_control: !cli.no_control,
         auto_mount_ddi: true,
-        quicktime_audio: cli.qt_audio,
+        quicktime_audio: cli.qt_audio && !cli.no_audio,
+        audio: cli.qt_audio && !cli.no_audio,
         auto_mirror,
         enable_usb_preview: false,
         airplay_name: cli.airplay_name.clone(),
@@ -1064,73 +1209,865 @@ fn cmd_firewall_help() -> i32 {
     0
 }
 
+async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
+    match action {
+        MacroAction::Info { file } => match MacroFile::load(file) {
+            Ok(m) => {
+                println!("宏文件      : {}", file.display());
+                println!("版本        : {}", m.version);
+                println!("名称        : {}", m.name.as_deref().unwrap_or("<未命名>"));
+                println!("事件数      : {}", m.events.len());
+                println!("总时长(等待): {} ms", m.duration_ms());
+                0
+            }
+            Err(e) => {
+                eprintln!("读取宏失败: {e}");
+                1
+            }
+        },
+        MacroAction::Replay {
+            file,
+            speed,
+            loops,
+        } => {
+            let m = match MacroFile::load(file) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("读取宏失败: {e}");
+                    return 1;
+                }
+            };
+            let mut tunnel = match connect_usb_tunnel(udid, true).await {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("连接设备失败: {e}");
+                    return 1;
+                }
+            };
+            let metrics = tunnel.query_display_metrics().await.unwrap_or_default();
+            let orient = iscrcpy_core::control::DeviceOrientation::from_wire(&metrics.orientation);
+            let ctrl = match CoreDeviceController::connect(&mut tunnel, orient).await {
+                Ok(c) => c.with_display_metrics(&metrics),
+                Err(e) => {
+                    eprintln!("连接 USB HID 控制器失败: {e}");
+                    return 1;
+                }
+            };
+            let (handle, join) = ctrl.spawn();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_sig = Arc::clone(&stop);
+            let sig = tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                stop_sig.store(true, Ordering::SeqCst);
+            });
+            println!(
+                "开始回放 {}（{} 事件，{}x 速度，循环 {} 次，Ctrl+C 停止）...",
+                file.display(),
+                m.events.len(),
+                speed,
+                if *loops == 0 {
+                    "无限".to_string()
+                } else {
+                    loops.to_string()
+                }
+            );
+            let res = replay_macro(&handle, &m, *speed, *loops, Some(stop)).await;
+            sig.abort();
+            drop(handle);
+            let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
+            match res {
+                Ok(()) => {
+                    println!("宏回放完成");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("宏回放失败: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+fn cmd_keymap(action: &KeymapAction) -> i32 {
+    match action {
+        KeymapAction::Init { out } => {
+            let profile = KeymapProfile::builtin_default();
+            match profile.save(out) {
+                Ok(()) => {
+                    println!("已写入内置键位模板: {}", out.display());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("写入键位模板失败: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+async fn cmd_install(udid: Option<&str>, path: &PathBuf) -> i32 {
+    let target_udid = if let Some(u) = udid {
+        u.to_string()
+    } else {
+        match list_devices().await {
+            Ok(devs) => match devs
+                .into_iter()
+                .find(|d| d.connection_type.eq_ignore_ascii_case("USB"))
+                .or_else(|| None)
+            {
+                Some(d) => d.udid,
+                None => {
+                    eprintln!("未检测到 USB 连接的 iOS 设备");
+                    return 1;
+                }
+            },
+            Err(e) => {
+                eprintln!("枚举设备失败: {e}");
+                return 1;
+            }
+        }
+    };
+    println!("正在上传并安装 {} 到 {} ...", path.display(), target_udid);
+    match iscrcpy_core::transfer::install_ipa(None, &target_udid, path).await {
+        Ok(remote) => {
+            println!("IPA 安装成功（设备临时路径 {remote}）");
+            0
+        }
+        Err(e) => {
+            eprintln!("IPA 安装失败: {e}");
+            1
+        }
+    }
+}
+
+fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32) -> i32 {
+    hide_exclusive_gui_console();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ControlCommand>();
+    rt.spawn(async move {
+        while rx.recv().await.is_some() {}
+    });
+    let control = ControlHandle::from_sender(tx);
+    let mailbox = match FrameMailbox::new(None) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("创建帧邮箱失败: {e}");
+            return 1;
+        }
+    };
+    mailbox.set_backend_name("内部 UI 测试流 (合成画面，非 iPad)");
+    let recorder = iscrcpy_core::recorder::Recorder::new_shared();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&shutdown);
+    let mb = mailbox.clone();
+    let w = width.max(320);
+    let h = height.max(240);
+    let frame_thread = std::thread::Builder::new()
+        .name("iscrcpy-preview-frames".into())
+        .spawn(move || {
+            let t0 = Instant::now();
+            while !stop.load(Ordering::SeqCst) {
+                let t = t0.elapsed().as_secs_f32();
+                let mut data =
+                    vec![0u8; (w * h + w * (h / 2)) as usize];
+                let bx = ((t * 0.28).fract() * w as f32) as u32;
+                let by = (h / 2) as u32;
+                for y in 0..h {
+                    let row = (y * w) as usize;
+                    for x in 0..w {
+                        let mut yv = 40.0
+                            + 140.0 * (x as f32 / w as f32)
+                            + 45.0 * (y as f32 / h as f32);
+                        if x.abs_diff(bx) < 70 && y.abs_diff(by) < 70 {
+                            yv = 235.0;
+                        }
+                        data[row + x as usize] = yv.clamp(16.0, 235.0) as u8;
+                    }
+                }
+                let uv_base = (w * h) as usize;
+                for y in 0..h / 2 {
+                    for x in 0..w / 2 {
+                        let idx = uv_base + (y * w + x * 2) as usize;
+                        let u = 128.0
+                            + 42.0
+                                * (x as f32 / w as f32 * std::f32::consts::TAU + t).sin();
+                        let v = 128.0
+                            + 42.0
+                                * (y as f32 / h as f32 * std::f32::consts::TAU + t * 0.7)
+                                    .cos();
+                        data[idx] = u as u8;
+                        data[idx + 1] = v as u8;
+                    }
+                }
+                mb.publish(iscrcpy_core::video::DecodedFrame {
+                    width: w,
+                    height: h,
+                    stride: w,
+                    format: iscrcpy_core::video::PixelFormat::Nv12,
+                    data,
+                    pts_us: (t * 1_000_000.0) as u64,
+                    seq: 0,
+                });
+                std::thread::sleep(Duration::from_millis(33));
+            }
+        });
+    let frame_thread = match frame_thread {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("启动演示帧线程失败: {e}");
+            return 1;
+        }
+    };
+    let keymap = KeymapProfile::builtin_default().resolve().ok();
+    let preview_w = w + 60;
+    let preview_h = ((preview_w as f64 * h as f64 / w as f64).round() as u32) + 36;
+    let win_cfg = WindowConfig {
+        title: "iScrcpy 内部 UI 测试（非真机）".into(),
+        initial_width: preview_w,
+        initial_height: preview_h,
+        initial_x: None,
+        initial_y: None,
+        always_on_top: cli.always_on_top,
+        fullscreen: cli.fullscreen,
+        borderless: cli.borderless,
+        sharpen: cli.sharpen.unwrap_or(0.35).clamp(0.0, 1.0),
+        show_hud: !cli.no_hud,
+        keymap: Some(keymap.unwrap_or_else(|| KeymapProfile::builtin_default().resolve().unwrap())),
+        keymap_enabled: cli.keymap_enable,
+        keymap_overlay_visible: cli.keymap_enable,
+        sync_control: false,
+        audio_muted: true,
+        audio_volume: 1.0,
+        screenshot_dir: PathBuf::from(cli.screenshot_dir.clone().unwrap_or_else(|| "screenshots".into())),
+        record_dir: PathBuf::from(cli.record_dir.clone().unwrap_or_else(|| "recordings".into())),
+        last_macro_path: None,
+        tabs: vec![DeviceTab {
+            title: "内部 UI 测试（非真机）".into(),
+            detail: "Synthetic NV12 · 合成测试画面，非 iPad 屏幕".into(),
+            mailbox,
+            control,
+            recorder,
+            audio: None,
+            transfer: TransferTarget {
+                udid: "preview".into(),
+                bridge_addr: Arc::new(Mutex::new(None)),
+            },
+        }],
+        shutdown: Arc::clone(&shutdown),
+    };
+    let res = iscrcpy_render::run_window(win_cfg, rt.handle().clone());
+    shutdown.store(true, Ordering::SeqCst);
+    let _ = frame_thread.join();
+    match res {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("预览窗口失败: {e}");
+            1
+        }
+    }
+}
+
+fn spawn_control_router(
+    rt: &tokio::runtime::Runtime,
+) -> (ControlHandle, Arc<Mutex<Option<ControlHandle>>>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ControlCommand>();
+    let slot: Arc<Mutex<Option<ControlHandle>>> = Arc::new(Mutex::new(None));
+    let slot_task = Arc::clone(&slot);
+    rt.spawn(async move {
+        while let Some(cmd) = rx.recv().await {
+            let cur = slot_task.lock().ok().and_then(|g| g.clone());
+            if let Some(h) = cur {
+                let _ = h.send(cmd);
+            }
+        }
+    });
+    (ControlHandle::from_sender(tx), slot)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn supervise_device(
+    udid: String,
+    cfg: SessionConfig,
+    resources: SessionResources,
+    slot: Arc<Mutex<Option<ControlHandle>>>,
+    bridge: Arc<Mutex<Option<std::net::SocketAddr>>>,
+    mailbox: Arc<FrameMailbox>,
+    shutdown: Arc<AtomicBool>,
+    reconnect: bool,
+) {
+    let mut backoff = 2u64;
+    while !shutdown.load(Ordering::SeqCst) {
+        let session = match Session::start_with_resources(cfg.clone(), resources.clone()).await {
+            Ok(s) => {
+                if let Ok(mut g) = slot.lock() {
+                    *g = s.control.clone();
+                }
+                if let Ok(mut b) = bridge.lock() {
+                    *b = s.usbmux_addr;
+                }
+                log::info!("[{udid}] 会话已连接");
+                backoff = 2;
+                s
+            }
+            Err(e) => {
+                log::warn!("[{udid}] 启动会话失败: {e}");
+                if let Ok(mut g) = slot.lock() {
+                    *g = None;
+                }
+                if let Ok(mut b) = bridge.lock() {
+                    *b = None;
+                }
+                mailbox.set_backend_name("连接断开，等待重试…");
+                for _ in 0..backoff {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                backoff = (backoff * 2).min(8);
+                continue;
+            }
+        };
+
+        let mut should_retry = false;
+        loop {
+            if shutdown.load(Ordering::SeqCst) {
+                break;
+            }
+            if mailbox.take_reconnect_request() {
+                log::info!("[{udid}] 收到手动重连请求");
+                should_retry = true;
+                break;
+            }
+            let backend = mailbox.backend_name();
+            let disconnected = (backend.contains("断开")
+                || backend.contains("异常")
+                || backend.contains("已退出"))
+                && !backend.contains("等待");
+            if disconnected {
+                if reconnect {
+                    log::warn!("[{udid}] 检测到连接中断（{backend}），准备自动重连");
+                    should_retry = true;
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+
+        if let Ok(mut g) = slot.lock() {
+            *g = None;
+        }
+        if let Ok(mut b) = bridge.lock() {
+            *b = None;
+        }
+        session.stop().await;
+        if shutdown.load(Ordering::SeqCst) || !should_retry {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
+}
+
+#[cfg(windows)]
+fn hide_exclusive_gui_console() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        fn GetConsoleProcessList(lpdwProcessList: *mut u32, dwProcessCount: u32) -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(hWnd: *mut core::ffi::c_void, nCmdShow: i32) -> i32;
+    }
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pids = [0u32; 4];
+        let n = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        if n <= 1 {
+            const SW_HIDE: i32 = 0;
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_exclusive_gui_console() {}
+
+#[cfg(windows)]
+fn another_iscrcpy_running() -> bool {
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h: *mut c_void) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    let self_pid = std::process::id();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == (-1isize as *mut c_void) {
+            return false;
+        }
+        let mut entry: ProcessEntry32W = core::mem::zeroed();
+        entry.dw_size = core::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut found = false;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                if entry.th32_process_id != self_pid {
+                    let len = entry
+                        .sz_exe_file
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.sz_exe_file.len());
+                    let name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                    if name.eq_ignore_ascii_case("iscrcpy.exe") {
+                        found = true;
+                        break;
+                    }
+                }
+                entry.dw_size = core::mem::size_of::<ProcessEntry32W>() as u32;
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+#[cfg(not(windows))]
+fn another_iscrcpy_running() -> bool {
+    false
+}
+
+fn recover_stale_quicktime_for_discovery(udid: Option<&str>) -> bool {
+    if another_iscrcpy_running() {
+        return false;
+    }
+    let hint = udid.unwrap_or("");
+    let serial_opt = if hint.is_empty() { None } else { Some(hint) };
+    if !inspect_filter_driver_status(serial_opt).is_ready() {
+        return false;
+    }
+    match probe_apple_device(hint) {
+        Ok(id) if id.quicktime_active() => {
+            eprintln!(
+                "检测到上次会话遗留的 QuickTime USB 配置 {}，正在先恢复正常 USB 枚举...",
+                id.active_configuration
+            );
+            iscrcpy_core::video::quicktime::restore_normal_usb_config(
+                &id.serial,
+                id.active_configuration,
+            );
+            std::thread::sleep(Duration::from_millis(2000));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn list_usb_devices_resilient(
+    rt: &tokio::runtime::Runtime,
+    udid: Option<&str>,
+) -> std::result::Result<Vec<DeviceInfo>, String> {
+    let mut saw_ok = false;
+    let mut last_err = String::new();
+    for attempt in 0..4u32 {
+        let listed = rt.block_on(list_devices());
+        let usb: Vec<DeviceInfo> = match &listed {
+            Ok(devs) => {
+                let mut u: Vec<DeviceInfo> = devs
+                    .iter()
+                    .filter(|d| d.connection_type.eq_ignore_ascii_case("USB"))
+                    .cloned()
+                    .collect();
+                if let Some(want) = udid {
+                    u.retain(|d| serials_equal(&d.udid, want));
+                }
+                u
+            }
+            Err(_) => Vec::new(),
+        };
+        let degraded = match &listed {
+            Ok(_) => usb.is_empty() || usb.iter().all(|d| d.product_type.is_empty()),
+            Err(_) => true,
+        };
+        if attempt == 0 && degraded && recover_stale_quicktime_for_discovery(udid) {
+            std::thread::sleep(Duration::from_millis(800));
+            continue;
+        }
+        match listed {
+            Ok(_) => {
+                saw_ok = true;
+                if !usb.is_empty() {
+                    return Ok(usb);
+                }
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+        if attempt + 1 < 4 {
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    }
+    if saw_ok {
+        Ok(Vec::new())
+    } else {
+        Err(last_err)
+    }
+}
+
 fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
+    hide_exclusive_gui_console();
     if let Err(code) = ensure_quicktime_driver_ready(rt, cli, true) {
         return code;
     }
 
-    let auto_mirror = !cli.no_auto_mirror;
-    let cfg = SessionConfig {
-        udid: cli.udid.clone(),
-        video_backend: cli.video.into(),
-        enable_control: !cli.no_control,
-        auto_mount_ddi: true,
-        quicktime_audio: cli.qt_audio,
-        auto_mirror,
-        enable_usb_preview: true,
-        airplay_name: cli.airplay_name.clone(),
-        airplay_port: cli.port,
-        airplay_ip: cli.airplay_ip,
-        max_fps: cli.max_fps,
-        record_path: cli.record.clone(),
-        ..SessionConfig::default()
+    let mut app_cfg = if cli.no_config {
+        AppConfig::default()
+    } else {
+        AppConfig::load()
     };
+    if let Some(dir) = &cli.screenshot_dir {
+        app_cfg.screenshot_dir = dir.to_string_lossy().into_owned();
+    }
+    if let Some(dir) = &cli.record_dir {
+        app_cfg.record_dir = dir.to_string_lossy().into_owned();
+    }
+    if app_cfg.screenshot_dir.trim().is_empty() {
+        app_cfg.screenshot_dir = "screenshots".into();
+    }
+    if app_cfg.record_dir.trim().is_empty() {
+        app_cfg.record_dir = "recordings".into();
+    }
 
-    let session = match rt.block_on(Session::start(cfg)) {
-        Ok(s) => s,
+    let auto_mirror = !cli.no_auto_mirror;
+    let mut usb_devs = match list_usb_devices_resilient(rt, cli.udid.as_deref()) {
+        Ok(d) => d,
         Err(e) => {
-            eprintln!("连接设备失败: {e}");
+            eprintln!("枚举设备失败: {e}");
             if prompts_enabled(cli) {
-                show_error_dialog("iScrcpy — 启动失败", &format!("连接设备或启动投屏失败：\n\n{e}"));
+                show_error_dialog("iScrcpy — 启动失败", &format!("枚举 USB 设备失败：\n\n{e}"));
             }
             return 1;
         }
     };
-
-    println!(
-        "已连接 {} ({}, iOS {}) | 视频: {:?} | 控制: {}",
-        session.device.name,
-        session.device.product_type,
-        session.device.product_version,
-        session.selected_video,
-        if session.control.is_some() {
-            "USB CoreDevice HID (免App/免签名)"
-        } else {
-            "只读模式"
+    if cli.single && usb_devs.len() > 1 {
+        usb_devs.truncate(1);
+    }
+    if usb_devs.is_empty() {
+        eprintln!("未检测到 USB 连接的 iOS 设备，请确认数据线已连接并解锁设备。");
+        if prompts_enabled(cli) {
+            show_error_dialog(
+                "iScrcpy — 未检测到设备",
+                "未检测到通过 USB 连接的 iPhone / iPad。\n\n请连接数据线并解锁设备（如弹出「信任此电脑」请点击信任）后重试。",
+            );
         }
-    );
-    if matches!(session.selected_video, VideoBackendKind::AirPlay) {
+        return 1;
+    }
+    // Skip extra devices that are missing the QuickTime pure-USB filter driver (the primary
+    // device was already handled by ensure_quicktime_driver_ready above).
+    let mut prepared_devs = Vec::new();
+    for dev in usb_devs {
+        let ios_major: u32 = dev
+            .product_version
+            .split('.')
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let needs_filter = match cli.video {
+            VideoModeArg::Auto => ios_major < 27,
+            VideoModeArg::Quicktime => true,
+            _ => false,
+        };
+        if needs_filter && !inspect_filter_driver_status(Some(&dev.udid)).is_ready() {
+            eprintln!(
+                "⚠️ 设备 [{}] 尚未安装/激活 QuickTime 纯 USB 滤镜驱动，已跳过该标签页；请运行 `iscrcpy -s {}` 单独启动并按提示安装驱动。",
+                dev.name, dev.udid
+            );
+            continue;
+        }
+        prepared_devs.push(dev);
+    }
+    if prepared_devs.is_empty() {
+        eprintln!("没有已就绪的 USB 设备可显示。");
+        return 1;
+    }
+    let usb_devs = prepared_devs;
+
+    // Key/mouse mapping profile (CLI path > saved config > built-in FPS defaults).
+    let keymap_path = cli
+        .keymap
+        .clone()
+        .or_else(|| app_cfg.keymap_path.as_ref().map(PathBuf::from));
+    let keymap_profile = match &keymap_path {
+        Some(p) => match KeymapProfile::load(p) {
+            Ok(profile) => profile,
+            Err(e) => {
+                eprintln!("加载键位配置失败（{}）: {e}", p.display());
+                return 1;
+            }
+        },
+        None => KeymapProfile::builtin_default(),
+    };
+    let resolved_keymap = match keymap_profile.resolve() {
+        Ok(k) => k,
+        Err(e) => {
+            eprintln!("键位配置无效: {e}");
+            return 1;
+        }
+    };
+    let keymap_enabled = cli.keymap_enable || cli.keymap.is_some() || app_cfg.keymap_enabled;
+    let keymap_overlay_visible = if cli.keymap_enable || cli.keymap.is_some() {
+        true
+    } else {
+        app_cfg.keymap_overlay_visible && keymap_enabled
+    };
+
+    // USB audio playback defaults OFF so the iPad/iPhone speaker keeps playing (scrcpy parity).
+    // Enabled explicitly via `--qt-audio` (or `audio_enabled = true` in config); `--no-audio` wins.
+    let audio_enabled = !cli.no_audio && (cli.qt_audio || app_cfg.audio_enabled);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let mut device_tabs: Vec<DeviceTab> = Vec::new();
+    let mut cfgs: Vec<SessionConfig> = Vec::new();
+    let mut resources_list: Vec<(
+        String,
+        SessionResources,
+        Arc<Mutex<Option<ControlHandle>>>,
+        Arc<Mutex<Option<std::net::SocketAddr>>>,
+        Arc<FrameMailbox>,
+    )> = Vec::new();
+
+    for (idx, dev) in usb_devs.iter().enumerate() {
+        let resources = match SessionResources::new(
+            audio_enabled,
+            app_cfg.audio_muted,
+            app_cfg.audio_volume,
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("初始化会话资源失败: {e}");
+                return 1;
+            }
+        };
+        if idx == 0 {
+            if let Some(path) = &cli.record {
+                if let Err(e) = resources.recorder.start(path) {
+                    eprintln!("启动 MP4 录制失败: {e}");
+                    return 1;
+                }
+                println!("已开始 MP4 音画录制: {}", path.display());
+            }
+        }
+        let (handle, slot) = spawn_control_router(rt);
+        let bridge = Arc::new(Mutex::new(None));
+        let mailbox = resources.mailbox.clone();
+        device_tabs.push(DeviceTab {
+            title: dev.name.clone(),
+            detail: format!("{} · iOS {}", dev.product_type, dev.product_version),
+            mailbox: mailbox.clone(),
+            control: handle,
+            recorder: resources.recorder.clone(),
+            audio: resources.audio_control(),
+            transfer: TransferTarget {
+                udid: dev.udid.clone(),
+                bridge_addr: Arc::clone(&bridge),
+            },
+        });
+        cfgs.push(SessionConfig {
+            udid: Some(dev.udid.clone()),
+            video_backend: cli.video.into(),
+            enable_control: !cli.no_control,
+            auto_mount_ddi: true,
+            quicktime_audio: cli.qt_audio && !cli.no_audio,
+            audio: audio_enabled,
+            audio_muted: app_cfg.audio_muted,
+            audio_volume: app_cfg.audio_volume,
+            auto_mirror,
+            enable_usb_preview: false,
+            max_fps: cli.max_fps,
+            record_path: None,
+            ..SessionConfig::default()
+        });
+        resources_list.push((dev.udid.clone(), resources, slot, bridge, mailbox));
+    }
+
+    let reconnect = !cli.no_reconnect && app_cfg.reconnect;
+    let mut managers: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    for (i, (udid, resources, slot, bridge, mailbox)) in resources_list.into_iter().enumerate() {
+        let cfg = cfgs[i].clone();
+        let shutdown_task = Arc::clone(&shutdown);
+        let thread_name = format!("iscrcpy-mgr-{}", &udid[..udid.len().min(8)]);
+        let handle = std::thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || {
+                let mgr_rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(r) => r,
+                    Err(e) => {
+                        log::error!("[{udid}] 创建设备管理运行时失败: {e}");
+                        return;
+                    }
+                };
+                mgr_rt.block_on(supervise_device(
+                    udid,
+                    cfg,
+                    resources,
+                    slot,
+                    bridge,
+                    mailbox,
+                    shutdown_task,
+                    reconnect,
+                ));
+            });
+        match handle {
+            Ok(h) => managers.push(h),
+            Err(e) => {
+                eprintln!("启动设备管理线程失败: {e}");
+            }
+        }
+    }
+
+    if usb_devs.len() > 1 {
         println!(
-            "AirPlay 接收器 '{}' 已就绪（端口 {}，LAN IP: {:?}）",
-            cli.airplay_name,
-            cli.port,
-            cli.airplay_ip.or_else(select_lan_ipv4)
+            "已发现 {} 台 USB 设备，将在同一窗口以标签页显示（Ctrl+Tab / Ctrl+数字 切换）。",
+            usb_devs.len()
         );
     }
 
-    let mut win_cfg = WindowConfig::from_device(&session.device, &session.display);
-    win_cfg.always_on_top = cli.always_on_top;
+    // Optional XInput gamepad mapping
+    let mut gamepad_handle = None;
+    if cli.gamepad || app_cfg.gamepad {
+        let gp_cfg = resolved_keymap.gamepad.clone();
+        let target = device_tabs
+            .first()
+            .map(|t| t.control.clone())
+            .unwrap_or_else(|| {
+                let (h, _) = spawn_control_router(rt);
+                h
+            });
+        match iscrcpy_core::gamepad::start_gamepad(target, gp_cfg) {
+            Ok(h) => {
+                gamepad_handle = Some(h);
+                println!("已启用 XInput 手柄映射（左摇杆移动 / 右摇杆视角 / A/B/X/Y 映射 / Start=Home / Back=多任务）");
+            }
+            Err(e) => {
+                log::warn!("启用手柄映射失败: {e}");
+            }
+        }
+    }
 
-    let res = iscrcpy_render::run_window(
-        win_cfg,
-        session.mailbox.clone(),
-        session.control.clone(),
-        rt.handle().clone(),
-    );
-    rt.block_on(session.stop());
+    // Default initial window is portrait (matches typical iPhone/iPad hand-held orientation);
+    // the render window refines exact aspect on first frame. Never auto-restore fullscreen or
+    // borderless from config so a plain double-click always opens a normal window with title bar.
+    let init_w = app_cfg.window.width.unwrap_or(600).max(420);
+    let init_h = app_cfg.window.height.unwrap_or(940).max(432);
+    let win_cfg = WindowConfig {
+        title: "iScrcpy".into(),
+        initial_width: init_w,
+        initial_height: init_h,
+        initial_x: app_cfg.window.x,
+        initial_y: app_cfg.window.y,
+        always_on_top: cli.always_on_top || app_cfg.window.always_on_top,
+        fullscreen: cli.fullscreen,
+        borderless: cli.borderless,
+        sharpen: cli.sharpen.unwrap_or(app_cfg.sharpen).clamp(0.0, 1.0),
+        show_hud: !cli.no_hud && app_cfg.show_hud,
+        keymap: Some(resolved_keymap),
+        keymap_enabled,
+        keymap_overlay_visible,
+        sync_control: cli.sync || app_cfg.sync_control,
+        audio_muted: app_cfg.audio_muted,
+        audio_volume: app_cfg.audio_volume,
+        screenshot_dir: PathBuf::from(app_cfg.screenshot_dir.clone()),
+        record_dir: PathBuf::from(app_cfg.record_dir.clone()),
+        last_macro_path: app_cfg.last_macro_path.clone().map(PathBuf::from),
+        tabs: device_tabs,
+        shutdown: Arc::clone(&shutdown),
+    };
 
-    match res {
-        Ok(()) => 0,
+    println!("窗口快捷键：Alt+H/S/C 主页/多任务/控制中心 · Alt+R 旋转 · Alt+P 截图入剪贴板 · Alt+E 录制 MP4 · Alt+F/F11 全屏 · Alt+G 1:1 · Alt+B 无边框 · Alt+V 静音 · Alt+↑/↓ 音量 · F7 宏录制 · F10 回放宏 · F8/F9 键位映射/叠加层 · Alt+Y 多机同步 · Ctrl+Alt+H 老板键");
+
+    let exit_res = iscrcpy_render::run_window(win_cfg, rt.handle().clone());
+    shutdown.store(true, Ordering::SeqCst);
+    let all_stopped = {
+        let mut all = true;
+        let deadline = Instant::now() + Duration::from_secs(25);
+        for h in managers {
+            while !h.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if h.is_finished() {
+                if h.join().is_err() {
+                    all = false;
+                }
+            } else {
+                all = false;
+            }
+        }
+        all
+    };
+    drop(gamepad_handle);
+
+    match exit_res {
+        Ok(exit) => {
+            app_cfg.window.x = Some(exit.x);
+            app_cfg.window.y = Some(exit.y);
+            app_cfg.window.width = Some(exit.width);
+            app_cfg.window.height = Some(exit.height);
+            app_cfg.window.always_on_top = exit.always_on_top;
+            app_cfg.window.fullscreen = false;
+            app_cfg.window.borderless = false;
+            app_cfg.sharpen = exit.sharpen;
+            app_cfg.audio_muted = exit.audio_muted;
+            app_cfg.audio_volume = exit.audio_volume;
+            app_cfg.sync_control = exit.sync_control;
+            app_cfg.show_hud = exit.show_hud;
+            app_cfg.keymap_enabled = exit.keymap_enabled;
+            app_cfg.keymap_overlay_visible = exit.keymap_overlay_visible && exit.keymap_enabled;
+            if cli.gamepad {
+                app_cfg.gamepad = true;
+            }
+            if let Some(p) = &cli.keymap {
+                app_cfg.keymap_path = Some(p.to_string_lossy().into_owned());
+            }
+            if let Some(p) = exit.last_macro_path {
+                app_cfg.last_macro_path = Some(p.to_string_lossy().into_owned());
+            }
+            if !cli.no_config {
+                if let Err(e) = app_cfg.save() {
+                    log::warn!("保存配置失败: {e}");
+                }
+            }
+            if !all_stopped {
+                eprintln!("⚠️ 部分设备会话未在 20 秒内完成优雅退出，请检查设备 USB 配置。");
+            }
+            0
+        }
         Err(e) => {
             eprintln!("窗口渲染异常: {e}");
             1

@@ -4,12 +4,13 @@
 use std::time::{Duration, Instant};
 
 use idevice::services::core_device::hid::{
-    DigitizerEdge, DigitizerEventType, DigitizerTarget, IndigoHidClient, KeyboardUsage,
+    ButtonState, DigitizerEdge, DigitizerEventType, DigitizerTarget, IndigoHidClient, KeyboardUsage,
     MainKeyboardService, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE, TouchscreenContact,
     UniversalHidServiceClient,
 };
 use idevice::services::core_device::{
-    GENERAL_PASTEBOARD, OrientationServiceClient, PasteboardServiceClient, RotationDirection,
+    GENERAL_PASTEBOARD, Orientation as DeviceControlOrientation, OrientationServiceClient,
+    PasteboardServiceClient, RotationDirection,
 };
 use idevice::{ReadWrite, RsdService};
 use tokio::sync::mpsc;
@@ -163,7 +164,9 @@ pub enum ControlCommand {
     SetClipboard { text: String },
     /// Request device pasteboard text (returned via oneshot channel).
     GetClipboard {
-        reply: std::sync::Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<String>>>>>,
+        reply: std::sync::Arc<
+            tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<Result<String>>>>,
+        >,
     },
     /// Return to Home Screen (`Cmd+H` on virtual keyboard + bottom-edge fallback).
     Home,
@@ -179,6 +182,18 @@ pub enum ControlCommand {
     SetOrientation { orientation: DeviceOrientation },
     /// Automatically open Control Center -> Screen Mirroring -> tap target AirPlay receiver.
     AutoConnectMirroring,
+    /// Increase device output volume (Consumer HID 0x0C / 0xE9).
+    VolumeUp,
+    /// Decrease device output volume (Consumer HID 0x0C / 0xEA).
+    VolumeDown,
+    /// Toggle device mute (Consumer HID 0x0C / 0xE2).
+    VolumeMute,
+    /// Pull down Notification Center from the top-left edge.
+    NotificationCenter,
+    /// Press the hardware Power button (Generic Desktop 0x01 / 0x30).
+    PowerButton,
+    /// Replace device pasteboard with an encoded image (PNG/JPEG/TIFF bytes + UTI).
+    SetClipboardImage { data: Vec<u8>, uti: String },
 }
 
 /// Asynchronous, thread-safe handle for sending control commands from UI / CLI / C ABI threads.
@@ -188,6 +203,12 @@ pub struct ControlHandle {
 }
 
 impl ControlHandle {
+    /// Build a handle backed by an externally-owned unbounded channel (used by UI command
+    /// routers that survive session reconnect).
+    pub fn from_sender(tx: tokio::sync::mpsc::UnboundedSender<ControlCommand>) -> Self {
+        Self { tx }
+    }
+
     pub fn send(&self, cmd: ControlCommand) -> Result<()> {
         self.tx
             .send(cmd)
@@ -221,7 +242,15 @@ impl ControlHandle {
         })
     }
 
-    pub fn drag(&self, x1: f32, y1: f32, x2: f32, y2: f32, steps: u32, step_delay_ms: u64) -> Result<()> {
+    pub fn drag(
+        &self,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        steps: u32,
+        step_delay_ms: u64,
+    ) -> Result<()> {
         self.send(ControlCommand::Drag {
             from: NormPoint::new(x1, y1),
             to: NormPoint::new(x2, y2),
@@ -296,6 +325,33 @@ impl ControlHandle {
 
     pub fn auto_connect_mirroring(&self) -> Result<()> {
         self.send(ControlCommand::AutoConnectMirroring)
+    }
+
+    pub fn volume_up(&self) -> Result<()> {
+        self.send(ControlCommand::VolumeUp)
+    }
+
+    pub fn volume_down(&self) -> Result<()> {
+        self.send(ControlCommand::VolumeDown)
+    }
+
+    pub fn volume_mute(&self) -> Result<()> {
+        self.send(ControlCommand::VolumeMute)
+    }
+
+    pub fn notification_center(&self) -> Result<()> {
+        self.send(ControlCommand::NotificationCenter)
+    }
+
+    pub fn power_button(&self) -> Result<()> {
+        self.send(ControlCommand::PowerButton)
+    }
+
+    pub fn set_clipboard_image(&self, data: Vec<u8>, uti: impl Into<String>) -> Result<()> {
+        self.send(ControlCommand::SetClipboardImage {
+            data,
+            uti: uti.into(),
+        })
     }
 }
 
@@ -429,19 +485,31 @@ impl CoreDeviceController {
             ));
         }
 
-        let mut uhid =
-            UniversalHidServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake)
-                .await
-                .map_err(|e| IscrcpyError::Control(format!("连接 UniversalHid 失败: {e}")))?;
+        let mut uhid = tokio::time::timeout(
+            Duration::from_secs(8),
+            UniversalHidServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
+        )
+        .await
+        .map_err(|_| IscrcpyError::Control("连接 UniversalHid 超时".into()))?
+        .map_err(|e| IscrcpyError::Control(format!("连接 UniversalHid 失败: {e}")))?;
 
         let indigo = if tunnel.has_service("com.apple.coredevice.hid.indigo") {
-            match IndigoHidClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake).await {
-                Ok(client) => {
+            match tokio::time::timeout(
+                Duration::from_secs(4),
+                IndigoHidClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
+            )
+            .await
+            {
+                Ok(Ok(client)) => {
                     log::info!("已连接原生边缘手势通道 (IndigoDigitizerEvent)");
                     Some(client)
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     log::warn!("连接 Indigo 边缘手势通道失败（将回退普通触控）: {e}");
+                    None
+                }
+                Err(_) => {
+                    log::warn!("连接 Indigo 边缘手势通道超时（将回退普通触控）");
                     None
                 }
             }
@@ -449,25 +517,53 @@ impl CoreDeviceController {
             None
         };
 
-        let keyboard = match uhid.create_main_keyboard().await {
-            Ok(kb) => {
-                log::info!("已挂载虚拟 USB 硬件键盘 (mainKeyboard)");
-                Some(kb)
-            }
-            Err(e) => {
-                log::warn!("创建 mainKeyboard 失败（触控仍可用）: {e}");
-                None
-            }
-        };
+        let keyboard =
+            match tokio::time::timeout(Duration::from_secs(5), uhid.create_main_keyboard()).await {
+                Ok(Ok(kb)) => {
+                    log::info!("已挂载虚拟 USB 硬件键盘 (mainKeyboard)");
+                    Some(kb)
+                }
+                Ok(Err(e)) => {
+                    log::warn!("创建 mainKeyboard 失败（触控仍可用）: {e}");
+                    None
+                }
+                Err(_) => {
+                    log::warn!("创建 mainKeyboard 超时（触控仍可用）");
+                    None
+                }
+            };
 
-        let pasteboard =
-            PasteboardServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake)
-                .await
-                .ok();
-        let orientation_svc =
-            OrientationServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake)
-                .await
-                .ok();
+        let pasteboard = tokio::time::timeout(
+            Duration::from_secs(3),
+            PasteboardServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+        let mut orientation_svc = None;
+        for attempt in 1..=2 {
+            match tokio::time::timeout(
+                Duration::from_secs(3),
+                OrientationServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
+            )
+            .await
+            {
+                Ok(Ok(client)) => {
+                    log::info!("已连接硬件方向控制服务 (devicecontrol)");
+                    orientation_svc = Some(client);
+                    break;
+                }
+                Ok(Err(e)) => {
+                    log::warn!("连接硬件方向控制服务失败 (第 {attempt}/2 次): {e}");
+                }
+                Err(_) => {
+                    log::warn!("连接硬件方向控制服务超时 (第 {attempt}/2 次)");
+                }
+            }
+            if attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
 
         Ok(Self {
             uhid,
@@ -593,7 +689,12 @@ impl CoreDeviceController {
                     let phys_edge = orient.ui_edge_to_phys(snap.ui_edge());
                     log::debug!(
                         "TouchDown(Indigo) slot={slot} raw=({:.4},{:.4}) mapped=({:.4},{:.4}) phys=({:.4},{:.4}) edge={phys_edge:?} orient={orient:?}",
-                        point.x, point.y, mapped.x, mapped.y, phys.0, phys.1
+                        point.x,
+                        point.y,
+                        mapped.x,
+                        mapped.y,
+                        phys.0,
+                        phys.1
                     );
                     indigo
                         .send_digitizer(
@@ -619,7 +720,10 @@ impl CoreDeviceController {
                 let hid = mapped.to_hid_for(orient);
                 log::debug!(
                     "TouchDown slot={slot} raw=({:.4},{:.4}) mapped=({:.4},{:.4}) hid={hid:?} orient={orient:?} snap={snap:?}",
-                    point.x, point.y, mapped.x, mapped.y
+                    point.x,
+                    point.y,
+                    mapped.x,
+                    mapped.y
                 );
                 self.active_contacts[slot] = Some(hid);
                 self.flush_contacts(None).await?;
@@ -656,7 +760,13 @@ impl CoreDeviceController {
                     let phys = active.orient.ui_to_phys_norm(mapped.x, mapped.y);
                     log::debug!(
                         "TouchUp(Indigo) slot={slot} raw=({:.4},{:.4}) mapped=({:.4},{:.4}) phys=({:.4},{:.4}) edge={:?}",
-                        point.x, point.y, mapped.x, mapped.y, phys.0, phys.1, active.phys_edge
+                        point.x,
+                        point.y,
+                        mapped.x,
+                        mapped.y,
+                        phys.0,
+                        phys.1,
+                        active.phys_edge
                     );
                     if let Some(indigo) = self.indigo.as_mut() {
                         indigo
@@ -675,7 +785,10 @@ impl CoreDeviceController {
                 let coords = mapped.to_hid_for(orient);
                 log::debug!(
                     "TouchUp slot={slot} raw=({:.4},{:.4}) mapped=({:.4},{:.4}) hid={coords:?}",
-                    point.x, point.y, mapped.x, mapped.y
+                    point.x,
+                    point.y,
+                    mapped.x,
+                    mapped.y
                 );
                 self.flush_contacts(Some((slot as u8, coords))).await?;
                 self.active_contacts[slot] = None;
@@ -758,12 +871,16 @@ impl CoreDeviceController {
             }
             ControlCommand::KeyDown { usage } => {
                 if let (Some(kb), Ok(u)) = (self.keyboard.as_mut(), KeyboardUsage::new(usage)) {
-                    let _ = self.uhid.main_keyboard_key_down(kb, u).await;
+                    if let Err(e) = self.uhid.main_keyboard_key_down(kb, u).await {
+                        log::debug!("mainKeyboard key_down({usage:#x}) 未生效: {e}");
+                    }
                 }
             }
             ControlCommand::KeyUp { usage } => {
                 if let (Some(kb), Ok(u)) = (self.keyboard.as_mut(), KeyboardUsage::new(usage)) {
-                    let _ = self.uhid.main_keyboard_key_up(kb, u).await;
+                    if let Err(e) = self.uhid.main_keyboard_key_up(kb, u).await {
+                        log::debug!("mainKeyboard key_up({usage:#x}) 未生效: {e}");
+                    }
                 }
             }
             ControlCommand::KeyChord { usages } => {
@@ -809,55 +926,75 @@ impl CoreDeviceController {
                 }
             }
             ControlCommand::Home => {
-                if self.keyboard.is_some() {
-                    self.press_chord(&[hid_key::LEFT_GUI, hid_key::H]).await?;
-                } else if self.indigo.is_some() {
-                    self.indigo_edge_drag(
-                        orient,
-                        DigitizerEdge::Bottom,
-                        (0.5, 1.0),
-                        (0.5, 0.35),
-                        8,
-                        12,
-                        0,
-                    )
-                    .await?;
-                } else {
-                    let (x1, y1) = orient.ui_to_hid(0.5, 1.0);
-                    let (x2, y2) = orient.ui_to_hid(0.5, 0.45);
-                    self.uhid.drag(x1, y1, x2, y2, 10, 14).await?;
+                if self.indigo.is_some() {
+                    match self
+                        .indigo_edge_drag(
+                            orient,
+                            DigitizerEdge::Bottom,
+                            (0.5, 1.0),
+                            (0.5, 0.32),
+                            10,
+                            10,
+                            0,
+                        )
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) => log::warn!("Indigo 底部上滑回主屏失败，尝试回退方案: {e}"),
+                    }
                 }
+                if self.keyboard.is_some()
+                    && self
+                        .press_chord(&[hid_key::LEFT_GUI, hid_key::H])
+                        .await
+                        .is_ok()
+                {
+                    return Ok(());
+                }
+                let (x1, y1) = orient.ui_to_hid(0.5, 1.0);
+                let (x2, y2) = orient.ui_to_hid(0.5, 0.30);
+                self.uhid.drag(x1, y1, x2, y2, 10, 12).await?;
             }
             ControlCommand::AppSwitcher => {
                 if self.indigo.is_some() {
-                    self.indigo_edge_drag(
-                        orient,
-                        DigitizerEdge::Bottom,
-                        (0.5, 1.0),
-                        (0.5, 0.55),
-                        12,
-                        15,
-                        450,
-                    )
-                    .await?;
-                } else {
-                    let (x1, y1) = orient.ui_to_hid(0.5, 1.0);
-                    let (x2, y2) = orient.ui_to_hid(0.5, 0.62);
-                    let steps = 14u32;
-                    for i in 0..=steps {
-                        let t = i as f64 / steps as f64;
-                        let x = (x1 as f64 + (x2 as f64 - x1 as f64) * t).round() as u16;
-                        let y = (y1 as f64 + (y2 as f64 - y1 as f64) * t).round() as u16;
-                        self.uhid
-                            .send_touchscreen(TOUCHSCREEN_STATE_CONTACT, x, y, None)
-                            .await?;
-                        tokio::time::sleep(Duration::from_millis(18)).await;
+                    match self
+                        .indigo_edge_drag(
+                            orient,
+                            DigitizerEdge::Bottom,
+                            (0.5, 0.995),
+                            (0.5, 0.70),
+                            24,
+                            22,
+                            500,
+                        )
+                        .await
+                    {
+                        Ok(()) => return Ok(()),
+                        Err(e) => log::warn!("Indigo 底部慢拉停顿打开多任务失败，尝试回退方案: {e}"),
                     }
-                    tokio::time::sleep(Duration::from_millis(320)).await;
+                }
+                let (x1, y1) = orient.ui_to_hid(0.5, 0.995);
+                let (x2, y2) = orient.ui_to_hid(0.5, 0.70);
+                let steps = 24u32;
+                for i in 0..=steps {
+                    let t = i as f64 / steps as f64;
+                    let x = (x1 as f64 + (x2 as f64 - x1 as f64) * t).round() as u16;
+                    let y = (y1 as f64 + (y2 as f64 - y1 as f64) * t).round() as u16;
                     self.uhid
-                        .send_touchscreen(TOUCHSCREEN_STATE_RELEASE, x2, y2, None)
+                        .send_touchscreen(TOUCHSCREEN_STATE_CONTACT, x, y, None)
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(22)).await;
+                }
+                let hold_start = Instant::now();
+                while hold_start.elapsed() < Duration::from_millis(500) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    self.uhid
+                        .send_touchscreen(TOUCHSCREEN_STATE_CONTACT, x2, y2, None)
                         .await?;
                 }
+                self.uhid
+                    .send_touchscreen(TOUCHSCREEN_STATE_RELEASE, x2, y2, None)
+                    .await?;
             }
             ControlCommand::ControlCenter => {
                 if self.indigo.is_some() {
@@ -884,14 +1021,35 @@ impl CoreDeviceController {
                 }
             }
             ControlCommand::Rotate { clockwise } => {
-                if let Some(ori) = self.orientation_svc.as_mut() {
-                    let dir = if clockwise {
-                        RotationDirection::Right
-                    } else {
-                        RotationDirection::Left
-                    };
-                    let _ = ori.rotate(dir).await?;
-                    self.orientation = self.orientation.rotated(clockwise);
+                let Some(ori) = self.orientation_svc.as_mut() else {
+                    return Err(IscrcpyError::Unsupported(
+                        "硬件方向控制服务不可用（无法执行 Alt+R 旋转）".into(),
+                    ));
+                };
+                let dir = if clockwise {
+                    RotationDirection::Right
+                } else {
+                    RotationDirection::Left
+                };
+                let state = ori.rotate(dir).await?;
+                self.orientation = match state.orientation {
+                    DeviceControlOrientation::Portrait => DeviceOrientation::Portrait,
+                    DeviceControlOrientation::PortraitUpsideDown => {
+                        DeviceOrientation::PortraitUpsideDown
+                    }
+                    DeviceControlOrientation::LandscapeLeft => DeviceOrientation::LandscapeLeft,
+                    DeviceControlOrientation::LandscapeRight => DeviceOrientation::LandscapeRight,
+                    _ => self.orientation.rotated(clockwise),
+                };
+                log::info!(
+                    "硬件旋转成功: {:?} -> {:?} (非平面={:?}, 方向锁定={})",
+                    dir,
+                    state.orientation,
+                    state.non_flat_orientation,
+                    state.locked
+                );
+                if state.locked {
+                    log::warn!("设备方向锁定已开启，系统可能会把画面恢复为原方向");
                 }
             }
             ControlCommand::SetOrientation { orientation } => {
@@ -934,7 +1092,60 @@ impl CoreDeviceController {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 self.uhid.tap(dx, dy).await?;
             }
+            ControlCommand::VolumeUp => {
+                self.send_indigo_button(0x0C, 0xE9).await?;
+            }
+            ControlCommand::VolumeDown => {
+                self.send_indigo_button(0x0C, 0xEA).await?;
+            }
+            ControlCommand::VolumeMute => {
+                self.send_indigo_button(0x0C, 0xE2).await?;
+            }
+            ControlCommand::NotificationCenter => {
+                if self.indigo.is_some() {
+                    self.indigo_edge_drag(
+                        orient,
+                        DigitizerEdge::Top,
+                        (0.06, 0.0),
+                        (0.06, 0.82),
+                        14,
+                        14,
+                        0,
+                    )
+                    .await?;
+                } else {
+                    let (x1, y1) = orient.ui_to_hid(0.06, 0.0);
+                    let (x2, y2) = orient.ui_to_hid(0.06, 0.55);
+                    self.uhid.drag(x1, y1, x2, y2, 14, 14).await?;
+                }
+            }
+            ControlCommand::PowerButton => {
+                self.send_indigo_button(0x01, 0x30).await?;
+            }
+            ControlCommand::SetClipboardImage { data, uti } => {
+                if let Some(pb) = self.pasteboard.as_mut() {
+                    pb.set_image(&data, &uti, GENERAL_PASTEBOARD).await?;
+                } else {
+                    return Err(IscrcpyError::Unsupported("Pasteboard 服务不可用".into()));
+                }
+            }
         }
+        Ok(())
+    }
+
+    async fn send_indigo_button(&mut self, usage_page: u64, usage_code: u64) -> Result<()> {
+        let Some(indigo) = self.indigo.as_mut() else {
+            return Err(IscrcpyError::Unsupported(
+                "Indigo 硬件按键通道不可用（无法发送音量/电源按键）".into(),
+            ));
+        };
+        indigo
+            .send_button(usage_page, usage_code, ButtonState::Down)
+            .await?;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        indigo
+            .send_button(usage_page, usage_code, ButtonState::Up)
+            .await?;
         Ok(())
     }
 
@@ -1007,7 +1218,7 @@ impl CoreDeviceController {
 
     async fn press_chord(&mut self, usages: &[u16]) -> Result<()> {
         let Some(kb) = self.keyboard.as_mut() else {
-            return Ok(());
+            return Err(IscrcpyError::Unsupported("虚拟键盘服务不可用".into()));
         };
         let valid: Vec<KeyboardUsage> = usages
             .iter()
@@ -1016,9 +1227,40 @@ impl CoreDeviceController {
         if valid.is_empty() {
             return Ok(());
         }
-        let _ = self.uhid.set_main_keyboard_usages(kb, valid).await;
-        tokio::time::sleep(Duration::from_millis(35)).await;
-        let _ = self.uhid.set_main_keyboard_usages(kb, std::iter::empty()).await;
+        let modifiers: Vec<KeyboardUsage> = valid
+            .iter()
+            .copied()
+            .filter(|u| is_modifier_usage(u.raw()))
+            .collect();
+        let keys: Vec<KeyboardUsage> = valid
+            .iter()
+            .copied()
+            .filter(|u| !is_modifier_usage(u.raw()))
+            .collect();
+
+        if !modifiers.is_empty() {
+            self.uhid
+                .set_main_keyboard_usages(kb, modifiers.iter().copied())
+                .await
+                .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 按下修饰键失败: {e}")))?;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        self.uhid
+            .set_main_keyboard_usages(kb, valid.iter().copied())
+            .await
+            .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 发送组合键失败: {e}")))?;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        if !keys.is_empty() && !modifiers.is_empty() {
+            let _ = self
+                .uhid
+                .set_main_keyboard_usages(kb, modifiers.iter().copied())
+                .await;
+            tokio::time::sleep(Duration::from_millis(35)).await;
+        }
+        self.uhid
+            .set_main_keyboard_usages(kb, std::iter::empty())
+            .await
+            .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 释放按键失败: {e}")))?;
         Ok(())
     }
 
@@ -1036,28 +1278,70 @@ impl CoreDeviceController {
             return Ok(());
         };
         let phys_edge = orient.ui_edge_to_phys(ui_edge);
+        let start_phys = orient.ui_to_phys_norm(from.0, from.1);
+        indigo
+            .send_digitizer(
+                start_phys,
+                None,
+                DigitizerEventType::Start,
+                phys_edge,
+                DigitizerTarget::MainScreen,
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        for _ in 0..2 {
+            indigo
+                .send_digitizer(
+                    start_phys,
+                    None,
+                    DigitizerEventType::Position,
+                    phys_edge,
+                    DigitizerTarget::MainScreen,
+                )
+                .await?;
+            tokio::time::sleep(Duration::from_millis(16)).await;
+        }
         let steps = steps.max(1);
-        for i in 0..=steps {
+        for i in 1..=steps {
             let t = i as f32 / steps as f32;
             let ux = from.0 + (to.0 - from.0) * t;
             let uy = from.1 + (to.1 - from.1) * t;
             let phys = orient.ui_to_phys_norm(ux, uy);
-            let ev = if i == 0 {
-                DigitizerEventType::Start
-            } else {
-                DigitizerEventType::Position
-            };
             indigo
-                .send_digitizer(phys, None, ev, phys_edge, DigitizerTarget::MainScreen)
+                .send_digitizer(
+                    phys,
+                    None,
+                    DigitizerEventType::Position,
+                    phys_edge,
+                    DigitizerTarget::MainScreen,
+                )
                 .await?;
             if step_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(step_ms)).await;
             }
         }
-        if pause_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-        }
         let end_phys = orient.ui_to_phys_norm(to.0, to.1);
+        if pause_ms > 0 {
+            let hold_for = Duration::from_millis(pause_ms);
+            let hold_start = Instant::now();
+            while hold_start.elapsed() < hold_for {
+                let remaining = hold_for.saturating_sub(hold_start.elapsed());
+                let tick = Duration::from_millis(16).min(remaining);
+                if tick.is_zero() {
+                    break;
+                }
+                tokio::time::sleep(tick).await;
+                indigo
+                    .send_digitizer(
+                        end_phys,
+                        None,
+                        DigitizerEventType::Position,
+                        phys_edge,
+                        DigitizerTarget::MainScreen,
+                    )
+                    .await?;
+            }
+        }
         indigo
             .send_digitizer(
                 end_phys,
@@ -1095,9 +1379,26 @@ impl CoreDeviceController {
     }
 }
 
+fn is_modifier_usage(raw: u8) -> bool {
+    (0xE0..=0xE7).contains(&raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chord_modifier_usages_are_distinguished_from_regular_keys() {
+        for m in [0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7] {
+            assert!(is_modifier_usage(m));
+        }
+        for k in [0x04, 0x0B, 0x19, 0x14, 0x28, 0x2C] {
+            assert!(!is_modifier_usage(k));
+        }
+        for m in [0xE0u16, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7] {
+            assert!(KeyboardUsage::new(m).is_ok());
+        }
+    }
 
     #[test]
     fn home_indicator_snaps_to_exact_bottom_edge_and_blends_smoothly() {
@@ -1127,7 +1428,10 @@ mod tests {
         for step in 1..=30 {
             let raw_y = 0.986 - (step as f32) * 0.015;
             let mapped = snap.apply(NormPoint::new(0.50, raw_y));
-            assert!(mapped.y < prev_y, "must be strictly monotonic at step {step}");
+            assert!(
+                mapped.y < prev_y,
+                "must be strictly monotonic at step {step}"
+            );
             prev_y = mapped.y;
         }
         let high = snap.apply(NormPoint::new(0.50, 0.65));

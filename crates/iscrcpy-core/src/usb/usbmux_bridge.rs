@@ -182,7 +182,10 @@ impl PacketAssembler {
                 PROTO_VERSION => 12,
                 _ => 0,
             };
-        let proto_ok = matches!(proto, PROTO_VERSION | PROTO_CONTROL | PROTO_SETUP | PROTO_TCP);
+        let proto_ok = matches!(
+            proto,
+            PROTO_VERSION | PROTO_CONTROL | PROTO_SETUP | PROTO_TCP
+        );
         if !proto_ok || length < min_len || length > DEV_MRU {
             return false;
         }
@@ -200,7 +203,12 @@ impl PacketAssembler {
         true
     }
 
-    fn push_and_drain<F: FnMut(Vec<u8>)>(&mut self, chunk: &[u8], version_getter: &impl Fn() -> u32, mut on_pkt: F) {
+    fn push_and_drain<F: FnMut(Vec<u8>)>(
+        &mut self,
+        chunk: &[u8],
+        version_getter: &impl Fn() -> u32,
+        mut on_pkt: F,
+    ) {
         self.buf.extend_from_slice(chunk);
         loop {
             self.version = version_getter();
@@ -236,8 +244,8 @@ impl PacketAssembler {
                     break;
                 }
             }
-            let length = u32::from_be_bytes([self.buf[4], self.buf[5], self.buf[6], self.buf[7]])
-                as usize;
+            let length =
+                u32::from_be_bytes([self.buf[4], self.buf[5], self.buf[6], self.buf[7]]) as usize;
             if self.buf.len() < length {
                 break;
             }
@@ -330,22 +338,26 @@ impl MuxConnection {
                     let mut payload = seg.payload;
                     let fin_seq = seg.seq.wrapping_add(payload.len() as u32);
 
-                    if (seg.flags & TH_RST) == 0 && (!payload.is_empty() || (seg.flags & TH_FIN) != 0)
+                    if (seg.flags & TH_RST) == 0
+                        && (!payload.is_empty() || (seg.flags & TH_FIN) != 0)
                     {
                         let dist = seg.seq.wrapping_sub(st.tx_ack);
                         if dist > 0 && dist < 0x8000_0000 {
                             if dist <= TX_WINDOW && st.pending_ooo.len() < 64 {
-                                st.pending_ooo.insert(
-                                    seg.seq,
-                                    TcpSegment {
-                                        payload,
-                                        ..seg
-                                    },
-                                );
+                                st.pending_ooo
+                                    .insert(seg.seq, TcpSegment { payload, ..seg });
                                 to_send.push((TH_ACK, st.tx_seq, st.tx_ack, st.tx_win));
                                 drop(st);
                                 for (f, sq, ak, w) in to_send {
-                                    let _ = self.mux.send_tcp_raw(self.sport, self.dport, sq, ak, f, w, &[]);
+                                    let _ = self.mux.send_tcp_raw(
+                                        self.sport,
+                                        self.dport,
+                                        sq,
+                                        ak,
+                                        f,
+                                        w,
+                                        &[],
+                                    );
                                 }
                                 return;
                             } else {
@@ -545,6 +557,7 @@ struct MuxTxState {
 struct MuxDevice {
     usb: Arc<LibUsb0InterfaceHandle>,
     wmax_out: usize,
+    write_lock: Mutex<()>,
     tx: Mutex<MuxTxState>,
     conns: Mutex<HashMap<u16, Arc<MuxConnection>>>,
     ready: Mutex<bool>,
@@ -557,6 +570,7 @@ impl MuxDevice {
         Arc::new(Self {
             usb,
             wmax_out: wmax,
+            write_lock: Mutex::new(()),
             tx: Mutex::new(MuxTxState {
                 version: 0,
                 tx_seq: 0,
@@ -575,6 +589,9 @@ impl MuxDevice {
     }
 
     fn send_packet(&self, proto: u32, payload: &[u8]) -> Result<()> {
+        // Serialize complete USB mux frames: concurrent bulk writes on the same 0xFE handle
+        // (several TCP connections / RSD services) would otherwise corrupt the mux stream.
+        let _write_guard = self.write_lock.lock().unwrap();
         let pkt = {
             let mut tx = self.tx.lock().unwrap();
             if let Some(reason) = &tx.failed {
@@ -686,7 +703,8 @@ impl MuxDevice {
                     }
                     _ => {
                         if (seg.flags & TH_RST) == 0 {
-                            let _ = self.send_tcp_raw(seg.dport, seg.sport, 0, seg.seq, TH_RST, 0, &[]);
+                            let _ =
+                                self.send_tcp_raw(seg.dport, seg.sport, 0, seg.seq, TH_RST, 0, &[]);
                         }
                     }
                 }
@@ -695,7 +713,11 @@ impl MuxDevice {
         }
     }
 
-    fn connect(self: &Arc<Self>, dport: u16, timeout: Duration) -> std::result::Result<Arc<MuxConnection>, i64> {
+    fn connect(
+        self: &Arc<Self>,
+        dport: u16,
+        timeout: Duration,
+    ) -> std::result::Result<Arc<MuxConnection>, i64> {
         let sport = {
             let mut tx = self.tx.lock().unwrap();
             if tx.failed.is_some() {
@@ -726,7 +748,11 @@ impl MuxDevice {
             Ok(()) => Ok(conn),
             Err(refused) => {
                 conn.close();
-                Err(if refused { RESULT_CONNREFUSED } else { RESULT_BADDEV })
+                Err(if refused {
+                    RESULT_CONNREFUSED
+                } else {
+                    RESULT_BADDEV
+                })
             }
         }
     }
@@ -849,7 +875,10 @@ fn encode_usbmuxd_frame(tag: u32, dict: plist::Dictionary) -> Vec<u8> {
 
 fn device_entry_dict(device_id: i64, product_id: i64, udid: &str) -> plist::Dictionary {
     let mut props = plist::Dictionary::new();
-    props.insert("ConnectionSpeed".into(), PlistValue::Integer(480_000_000.into()));
+    props.insert(
+        "ConnectionSpeed".into(),
+        PlistValue::Integer(480_000_000.into()),
+    );
     props.insert("ConnectionType".into(), PlistValue::String("USB".into()));
     props.insert("DeviceID".into(), PlistValue::Integer(device_id.into()));
     props.insert("LocationID".into(), PlistValue::Integer(0.into()));
@@ -889,11 +918,7 @@ pub struct LocalUsbMuxBridge {
 impl LocalUsbMuxBridge {
     /// Open the coexistent USBMux (`0xFF/0xFE`) interface on an already-activated QuickTime USB
     /// device, complete the USB USBMux v2 handshake, and bind a local loopback `usbmuxd` server.
-    pub async fn start(
-        udid: &str,
-        active_qt_cfg: u8,
-        product_id: u16,
-    ) -> Result<Self> {
+    pub async fn start(udid: &str, active_qt_cfg: u8, product_id: u16) -> Result<Self> {
         let target = udid.to_string();
         let usb_handle = tokio::task::spawn_blocking(move || {
             LibUsb0InterfaceHandle::open_usbmux_coexistent(&target, active_qt_cfg)
@@ -1051,7 +1076,11 @@ async fn handle_usbmuxd_client(
             "ReadBUID" => {
                 let mut d = plist::Dictionary::new();
                 d.insert("BUID".into(), PlistValue::String(buid.clone()));
-                if stream.write_all(&encode_usbmuxd_frame(tag, d)).await.is_err() {
+                if stream
+                    .write_all(&encode_usbmuxd_frame(tag, d))
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -1063,7 +1092,11 @@ async fn handle_usbmuxd_client(
                         DEV_ID, product_id, &udid,
                     ))]),
                 );
-                if stream.write_all(&encode_usbmuxd_frame(tag, d)).await.is_err() {
+                if stream
+                    .write_all(&encode_usbmuxd_frame(tag, d))
+                    .await
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -1204,10 +1237,9 @@ async fn bridge_socket_and_mux(
     let t_usb_to_sock = tokio::spawn(async move {
         while !closed_rx.load(Ordering::Relaxed) {
             let c = Arc::clone(&conn_rx);
-            let res = tokio::task::spawn_blocking(move || {
-                c.recv(65536, Duration::from_millis(250))
-            })
-            .await;
+            let res =
+                tokio::task::spawn_blocking(move || c.recv(65536, Duration::from_millis(250)))
+                    .await;
             let Ok((data, is_closed)) = res else { break };
             if !data.is_empty() {
                 if wr.write_all(&data).await.is_err() {

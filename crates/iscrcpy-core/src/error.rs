@@ -26,6 +26,9 @@ pub enum IscrcpyError {
 
     #[error("不支持的操作: {0}")]
     Unsupported(String),
+
+    #[error("配置或宏文件错误: {0}")]
+    Config(String),
 }
 
 pub type Result<T> = std::result::Result<T, IscrcpyError>;

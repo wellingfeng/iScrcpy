@@ -100,6 +100,78 @@ pub fn windows_vk_to_hid(vk: u16) -> Option<u16> {
     }
 }
 
+/// Parse a user-friendly key name (e.g. `KeyW`, `Space`, `F1`, `ControlLeft`, `Digit1`) into a
+/// Windows Virtual-Key code. Returns `None` for unknown names.
+pub fn vk_name_to_vk(name: &str) -> Option<u16> {
+    let n = name.trim();
+    if n.len() == 1 {
+        let ch = n.chars().next()?.to_ascii_uppercase();
+        if ch.is_ascii_alphanumeric() {
+            return Some(ch as u16);
+        }
+    }
+    let lower = n.to_ascii_lowercase();
+    if let Some(rest) = lower.strip_prefix("key") {
+        let ch = rest.chars().next()?.to_ascii_uppercase();
+        if ch.is_ascii_alphabetic() && rest.len() == 1 {
+            return Some(ch as u16);
+        }
+    }
+    if let Some(rest) = lower.strip_prefix("digit") {
+        if rest.len() == 1 {
+            let d = rest.chars().next()?;
+            if d.is_ascii_digit() {
+                return Some(d as u16);
+            }
+        }
+    }
+    match lower.as_str() {
+        "space" => Some(0x20),
+        "enter" | "return" => Some(0x0D),
+        "tab" => Some(0x09),
+        "escape" | "esc" => Some(0x1B),
+        "backspace" => Some(0x08),
+        "shift" | "shiftleft" => Some(0xA0),
+        "shiftright" => Some(0xA1),
+        "control" | "controlleft" | "ctrl" => Some(0xA2),
+        "controlright" => Some(0xA3),
+        "alt" | "altleft" => Some(0xA4),
+        "altright" => Some(0xA5),
+        "meta" | "metaleft" | "win" => Some(0x5B),
+        "up" | "arrowup" => Some(0x26),
+        "down" | "arrowdown" => Some(0x28),
+        "left" | "arrowleft" => Some(0x25),
+        "right" | "arrowright" => Some(0x27),
+        "capslock" => Some(0x14),
+        "insert" => Some(0x2D),
+        "delete" | "del" => Some(0x2E),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" => Some(0x21),
+        "pagedown" => Some(0x22),
+        "minus" => Some(0xBD),
+        "equal" => Some(0xBB),
+        "comma" => Some(0xBC),
+        "period" | "dot" => Some(0xBE),
+        "slash" => Some(0xBF),
+        "backquote" | "grave" => Some(0xC0),
+        "bracketleft" => Some(0xDB),
+        "bracketright" => Some(0xDD),
+        "backslash" => Some(0xDC),
+        "semicolon" => Some(0xBA),
+        "quote" => Some(0xDE),
+        s if s.starts_with('f') && s.len() <= 3 => {
+            let num: u16 = s[1..].parse().ok()?;
+            if (1..=12).contains(&num) {
+                Some(0x70 + (num - 1))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Map a printable ASCII character to `(hid_usage, needs_shift)`.
 pub fn ascii_to_hid(ch: char) -> Option<(u16, bool)> {
     match ch {
@@ -158,5 +230,18 @@ mod tests {
         assert_eq!(ascii_to_hid('a'), Some((0x04, false)));
         assert_eq!(ascii_to_hid('A'), Some((0x04, true)));
         assert_eq!(ascii_to_hid('!'), Some((0x1E, true)));
+    }
+
+    #[test]
+    fn parses_key_names_case_insensitively() {
+        assert_eq!(vk_name_to_vk("KeyW"), Some(0x57));
+        assert_eq!(vk_name_to_vk("w"), Some(0x57));
+        assert_eq!(vk_name_to_vk("Digit1"), Some(0x31));
+        assert_eq!(vk_name_to_vk("Space"), Some(0x20));
+        assert_eq!(vk_name_to_vk("shiftleft"), Some(0xA0));
+        assert_eq!(vk_name_to_vk("F12"), Some(0x7B));
+        assert_eq!(vk_name_to_vk("ControlLeft"), Some(0xA2));
+        assert_eq!(vk_name_to_vk("MouseRight"), None);
+        assert_eq!(vk_name_to_vk("F13"), None);
     }
 }

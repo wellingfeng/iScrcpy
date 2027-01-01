@@ -51,3 +51,25 @@ flowchart LR
    - 退出严格按序关闭：`HID 控制 -> 0xFE USBMux 桥 -> 0x2A QuickTime (HPA0/HPD0 + RELS) -> 隔离恢复普通配置 3`。
 3. **单线视控共存**：`libusb-win32` 每个 `usb_dev_handle` 仅持有一个接口槽，因此进程内以双句柄分别 claim `0x2A`（视频）与 `0xFE`（USBMux），并由纯 Rust `LocalUsbMuxBridge` 在本地回环提供标准 `usbmuxd` plist 服务，无缝对接 `idevice` CoreDevice HID 控制。
 4. **零积压输入与零缓冲解码**：`ControlHandle` 合并排队 `TouchMove`；Media Foundation 在 `SetInputType` 前通过 `IMFTransform::GetAttributes()` 启用 `CODECAPI_AVLowLatencyMode = 1`，搭配 `MF_MT_MINIMUM_DISPLAY_APERTURE` 裁剪消除宏块绿边。
+
+## 4. 音频 / 录制 / 桌面壳扩展（v0.2）
+
+```mermaid
+flowchart LR
+    QT["QuickTime USB 0x2A"] --> FR["StreamFramer / QtSessionProtocol"]
+    FR -- "FEED (AVCC H.264)" --> DEC["解码线程 MF 低延迟硬解"]
+    FR -- "EAT! (LPCM 48k/16bit/2ch)" --> AUD["AudioControl 环形缓冲"]
+    DEC -- "NV12 帧" --> MB["FrameMailbox + Win32 Event"]
+    DEC -- "Annex-B AU" --> REC["Recorder (MP4 muxer)"]
+    AUD -- "PCM" --> WASAPI["WASAPI 共享模式播放线程"]
+    AUD -- "PCM" --> AAC["MF AAC-LC 编码器"] --> REC
+    REC --> MP4["ftyp + mdat + moov (.mp4)"]
+    MB -- "MsgWaitForMultipleObjects 零延迟唤醒" --> D3D["D3D11 FLIP_DISCARD + CAS"]
+    D3D --> OV["GDI 覆盖层纹理 (顶栏/Tab/HUD/键位)"]
+```
+
+- **音频链路**：`ASYN/EAT!` 包内 `sbuf → fdsc(mdia/soun + asbd)` 解析 48 kHz 16-bit 立体声 LPCM，写入 1 秒有界环形缓冲（溢出丢最旧完整帧），WASAPI 事件驱动线程按设备缓冲拉取并做运行时增益/静音；录制链路复用同一 PCM 送入 MF AAC-LC 编码器。
+- **MP4 录制器**：纯 Rust 逐样本封装，每个样本独立 chunk 写入 `mdat`（16 字节 large-size 头），停止时追加 `moov`（`avcC`/`hvcC`、`mp4a`+`esds`、`stts`/`stss`/`stsc`/`stsz`/`stco`/`co64`），视频参数变化自动切分新分段；录制/停止线程安全且可随时热切换。
+- **渲染窗口**：自绘 `WM_NCCALCSIZE` 无边框窗口 + DWM 圆角/暗色模式；`FLIP_DISCARD` 双缓冲 SwapChain；事件驱动主循环通过 `FrameMailbox` Win32 自动重置事件零延迟唤醒；覆盖层使用 GDI 离屏 BGRA DIB（不透明 UI 层 + 白模 alpha 键位层）上传为 D3D11 纹理做 Alpha 混合。
+- **多设备会话管理**：每个设备独立管理线程（current-thread Tokio runtime）持有 `SessionResources`（邮箱/录制器/WASAPI），通过持久 `ControlHandle` 路由器屏蔽重连过程；断线或手动请求时优雅 `Session::stop()` 恢复 USB 配置后自动重连；标签页切换共用同一窗口与输入映射。
+- **键鼠映射与宏**：Windows VK 映射为 `TouchDown/Move/Up`（摇杆/视角/按下）与 `Tap`；所有窗口指令统一经过输入发送层，F7 录制带毫秒时间戳的 JSON 宏，CLI 支持倍速与循环回放。

@@ -11,20 +11,18 @@ mod win_mf {
     use std::sync::Once;
 
     use windows::Win32::Media::MediaFoundation::{
-        CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaType,
-        IMFSample, IMFTransform, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
+        CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample,
+        IMFTransform, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
         MF_E_TRANSFORM_STREAM_CHANGE, MF_LOW_LATENCY, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
-        MF_MT_GEOMETRIC_APERTURE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
-        MF_MT_SUBTYPE, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-        MFMediaType_Video, MFSTARTUP_NOSOCKET, MFStartup, MFTEnumEx, MFT_CATEGORY_VIDEO_DECODER,
-        MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-        MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
-        MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+        MF_MT_GEOMETRIC_APERTURE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE,
+        MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
+        MFSTARTUP_NOSOCKET, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_LOCALMFT,
+        MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
+        MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+        MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264,
+        MFVideoFormat_HEVC, MFVideoFormat_NV12,
     };
-    use windows::Win32::System::Com::{
-        COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree,
-    };
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
     use windows::Win32::System::Variant::VARIANT;
     use windows::core::Interface;
 
@@ -68,7 +66,10 @@ mod win_mf {
     unsafe impl Send for MfVideoDecoder {}
 
     /// Parse a 16-byte Win32 `MFVideoArea` blob (`OffsetX`, `OffsetY`, `SIZE { cx, cy }`).
-    unsafe fn read_video_area(mt: &IMFMediaType, key: &windows::core::GUID) -> Option<(u32, u32, u32, u32)> {
+    unsafe fn read_video_area(
+        mt: &IMFMediaType,
+        key: &windows::core::GUID,
+    ) -> Option<(u32, u32, u32, u32)> {
         let mut buf = [0u8; 16];
         let mut len = 0u32;
         if unsafe { mt.GetBlob(key, &mut buf, Some(&mut len)) }.is_err() || len < 16 {
@@ -113,7 +114,9 @@ mod win_mf {
                     &mut activates_ptr,
                     &mut count,
                 )
-                .map_err(|e| IscrcpyError::Decode(format!("枚举 {codec:?} 解码器 MFT 失败: {e}")))?;
+                .map_err(|e| {
+                    IscrcpyError::Decode(format!("枚举 {codec:?} 解码器 MFT 失败: {e}"))
+                })?;
 
                 if count == 0 || activates_ptr.is_null() {
                     return Err(IscrcpyError::Decode(format!(
@@ -161,25 +164,30 @@ mod win_mf {
                 in_type
                     .SetGUID(&MF_MT_SUBTYPE, &in_subtype)
                     .map_err(|e| IscrcpyError::Decode(e.to_string()))?;
-                // Hint initial 1920x1080; MFT dynamically signals STREAM_CHANGE on actual SPS/VPS.
-                let packed_size: u64 = (1920u64 << 32) | 1080u64;
+                // Use the actual source geometry as initial input hint (fallback 1920x1080);
+                // the MFT still dynamically signals STREAM_CHANGE on SPS/VPS updates.
+                let (init_w, init_h) = hint_size
+                    .filter(|&(w, h)| w >= 16 && h >= 16)
+                    .unwrap_or((1920, 1080));
+                let packed_size: u64 = ((init_w as u64) << 32) | init_h as u64;
                 let _ = in_type.SetUINT64(&MF_MT_FRAME_SIZE, packed_size);
 
-                mft.SetInputType(0, &in_type, 0)
-                    .map_err(|e| IscrcpyError::Decode(format!("SetInputType({codec:?}) 失败: {e}")))?;
+                mft.SetInputType(0, &in_type, 0).map_err(|e| {
+                    IscrcpyError::Decode(format!("SetInputType({codec:?}) 失败: {e}"))
+                })?;
 
                 let mut dec = Self {
                     mft,
                     codec,
-                    coded_width: 1920,
-                    coded_height: 1080,
+                    coded_width: init_w,
+                    coded_height: init_h,
                     crop_x: 0,
                     crop_y: 0,
-                    crop_width: 1920,
-                    crop_height: 1080,
+                    crop_width: init_w,
+                    crop_height: init_h,
                     hint_size,
-                    stride: 1920,
-                    output_buf_size: 1920 * 1080 * 3 / 2,
+                    stride: init_w,
+                    output_buf_size: init_w.saturating_mul(init_h).saturating_mul(3) / 2,
                     mft_provides_samples: false,
                 };
                 dec.negotiate_output_type()?;
@@ -207,9 +215,8 @@ mod win_mf {
                 }
                 idx += 1;
             }
-            let out_type = selected.ok_or_else(|| {
-                IscrcpyError::Decode("解码器未提供 NV12 输出格式".into())
-            })?;
+            let out_type = selected
+                .ok_or_else(|| IscrcpyError::Decode("解码器未提供 NV12 输出格式".into()))?;
 
             unsafe {
                 self.mft
@@ -316,11 +323,31 @@ mod win_mf {
                 let sample = Self::make_input_sample(annexb, pts_us)?;
                 match self.mft.ProcessInput(0, &sample, 0) {
                     Ok(()) => {}
+                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        log::info!(
+                            "MediaFoundation ProcessInput 返回 STREAM_CHANGE，重新协商输出格式"
+                        );
+                        self.negotiate_output_type()?;
+                        match self.mft.ProcessInput(0, &sample, 0) {
+                            Ok(()) => {}
+                            Err(e2) if e2.code() == MF_E_NOTACCEPTING => {
+                                self.drain_outputs(&mut frames, pts_us)?;
+                                self.mft.ProcessInput(0, &sample, 0).map_err(|e3| {
+                                    IscrcpyError::Decode(format!("ProcessInput 重试失败: {e3}"))
+                                })?;
+                            }
+                            Err(e2) => {
+                                return Err(IscrcpyError::Decode(format!(
+                                    "STREAM_CHANGE 后 ProcessInput 失败: {e2}"
+                                )));
+                            }
+                        }
+                    }
                     Err(e) if e.code() == MF_E_NOTACCEPTING => {
                         self.drain_outputs(&mut frames, pts_us)?;
-                        self.mft
-                            .ProcessInput(0, &sample, 0)
-                            .map_err(|e2| IscrcpyError::Decode(format!("ProcessInput 重试失败: {e2}")))?;
+                        self.mft.ProcessInput(0, &sample, 0).map_err(|e2| {
+                            IscrcpyError::Decode(format!("ProcessInput 重试失败: {e2}"))
+                        })?;
                     }
                     Err(e) => {
                         return Err(IscrcpyError::Decode(format!("ProcessInput 失败: {e}")));
@@ -404,6 +431,9 @@ mod win_mf {
                         }
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                        log::info!(
+                            "MediaFoundation ProcessOutput 返回 STREAM_CHANGE，重新协商输出格式"
+                        );
                         unsafe { self.negotiate_output_type()? };
                         continue;
                     }
@@ -423,8 +453,9 @@ mod win_mf {
             sample: &IMFSample,
             fallback_pts_us: u64,
         ) -> Result<Option<DecodedFrame>> {
-            let buf = unsafe { sample.ConvertToContiguousBuffer() }
-                .map_err(|e| IscrcpyError::Decode(format!("ConvertToContiguousBuffer 失败: {e}")))?;
+            let buf = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| {
+                IscrcpyError::Decode(format!("ConvertToContiguousBuffer 失败: {e}"))
+            })?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut cur_len: u32 = 0;
             unsafe {
@@ -567,6 +598,85 @@ impl VideoDecoder {
 mod tests {
     use super::*;
 
+    fn generate_aus(size: &str) -> Option<Vec<Vec<u8>>> {
+        let out = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc=duration=0.25:size={size}:rate=30"),
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "baseline",
+                "-tune",
+                "zerolatency",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "h264",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() || out.stdout.is_empty() {
+            return None;
+        }
+        let stream = out.stdout;
+        let mut starts = Vec::new();
+        for i in 0..stream.len().saturating_sub(4) {
+            if stream[i..i + 4] == [0, 0, 0, 1] {
+                starts.push(i);
+            }
+        }
+        starts.push(stream.len());
+        let mut aus = Vec::new();
+        let mut cur = Vec::new();
+        for w in starts.windows(2) {
+            let nal = &stream[w[0]..w[1]];
+            let nal_type = nal[4] & 0x1F;
+            cur.extend_from_slice(nal);
+            if nal_type == 1 || nal_type == 5 {
+                aus.push(std::mem::take(&mut cur));
+            }
+        }
+        Some(aus)
+    }
+
+    #[test]
+    fn mf_decoder_switches_resolution_with_new_decoder() {
+        let Some(portrait) = generate_aus("320x480") else {
+            let _ = VideoDecoder::new_with_hint(VideoCodec::H264, Some((320, 480)));
+            return;
+        };
+        let Some(landscape) = generate_aus("480x320") else {
+            return;
+        };
+        for (aus, hint, expected) in [
+            (&portrait, (320u32, 480u32), (320u32, 480u32)),
+            (&landscape, (480u32, 320u32), (480u32, 320u32)),
+            (&portrait, (320u32, 480u32), (320u32, 480u32)),
+        ] {
+            let mut dec =
+                VideoDecoder::new_with_hint(VideoCodec::H264, Some(hint)).expect("create decoder");
+            let mut last = None;
+            for (idx, au) in aus.iter().enumerate() {
+                for frame in dec.decode(au, idx as u64 * 33_333).expect("decode") {
+                    last = Some((frame.width, frame.height));
+                }
+            }
+            assert!(
+                last.is_some(),
+                "expected decoded frames after decoder re-init for {expected:?}"
+            );
+            // H.264 display crop strips macroblock padding to the requested AVC dimensions.
+            assert_eq!(last, Some(expected));
+        }
+    }
+
     #[test]
     fn mf_decoders_initialize_and_decode_annexb_h264() {
         // Generate a tiny 10-frame 640x480 Annex-B H.264 stream with ffmpeg if present on PATH
@@ -622,16 +732,18 @@ mod tests {
                 aus.push(std::mem::take(&mut cur_au));
             }
         }
-        eprintln!("Generated {} bytes, {} H.264 access units", stream.len(), aus.len());
+        eprintln!(
+            "Generated {} bytes, {} H.264 access units",
+            stream.len(),
+            aus.len()
+        );
 
         let mut decoded_count = 0usize;
         let mut last_w = 0u32;
         let mut last_h = 0u32;
         let t0 = std::time::Instant::now();
         for (idx, au) in aus.iter().enumerate() {
-            let frames = dec
-                .decode(au, (idx as u64) * 16_666)
-                .expect("decode AU");
+            let frames = dec.decode(au, (idx as u64) * 16_666).expect("decode AU");
             for f in frames {
                 decoded_count += 1;
                 last_w = f.width;
@@ -647,7 +759,10 @@ mod tests {
             t0.elapsed().as_secs_f64() * 1000.0,
             decoded_count as f64 / t0.elapsed().as_secs_f64().max(0.0001)
         );
-        assert!(decoded_count >= 15, "expected >=15 decoded frames, got {decoded_count}");
+        assert!(
+            decoded_count >= 15,
+            "expected >=15 decoded frames, got {decoded_count}"
+        );
         assert_eq!((last_w, last_h), (640, 480));
 
         // Also verify HEVC MFT instantiation (for iOS 27+ CoreDevice DisplayStream)

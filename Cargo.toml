@@ -23,6 +23,7 @@ plist = "1.8"
 uuid = { version = "1", features = ["v4"] }
 clap = { version = "4.5", features = ["derive"] }
 png = "0.17"
+toml = "0.8"
 mdns-sd = "0.21"
 if-addrs = "0.15"
 rust-airplay = "0.3.2"
@@ -40,6 +41,8 @@ idevice = { version = "0.1.69", default-features = false, features = [
     "display_stream",
     "dvt",
     "screenshotr",
+    "installation_proxy",
+    "afc",
 ] }
 
 [profile.release]

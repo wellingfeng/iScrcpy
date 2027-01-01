@@ -13,7 +13,7 @@ use idevice::services::rsd::RsdHandshake;
 use idevice::tcp::handle::AdapterHandle;
 use idevice::tunnel::TunnelInfo;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr, UsbmuxdDevice};
-use idevice::IdeviceService;
+use idevice::{IdeviceService, ReadWrite};
 use plist::Value as PlistValue;
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,7 @@ pub struct UsbRsdTunnel {
     pub tunnel_info: TunnelInfo,
     pub adapter: AdapterHandle,
     pub handshake: RsdHandshake,
+    display_info_client: Option<CoreDeviceServiceClient<Box<dyn ReadWrite>>>,
 }
 
 impl UsbRsdTunnel {
@@ -93,19 +94,41 @@ impl UsbRsdTunnel {
 
     /// Query display geometry and current orientation from `com.apple.coredevice.deviceinfo`.
     pub async fn query_display_metrics(&mut self) -> Result<DisplayMetrics> {
-        let Some(svc) = self.handshake.services.get("com.apple.coredevice.deviceinfo") else {
+        let Some(svc) = self
+            .handshake
+            .services
+            .get("com.apple.coredevice.deviceinfo")
+        else {
             return Ok(DisplayMetrics::default());
         };
         let port = svc.port;
-        let stream = self
-            .adapter
-            .connect(port)
+        if self.display_info_client.is_none() {
+            let stream = self
+                .adapter
+                .connect(port)
+                .await
+                .map_err(|e| IscrcpyError::Device(format!("连接 deviceinfo 失败: {e}")))?;
+            let stream: Box<dyn ReadWrite> = Box::new(stream);
+            self.display_info_client = Some(CoreDeviceServiceClient::new(stream).await?);
+        }
+        let client = self
+            .display_info_client
+            .as_mut()
+            .ok_or_else(|| IscrcpyError::Device("deviceinfo 服务连接未就绪".into()))?;
+        let val = match client
+            .invoke_with_plist(
+                "com.apple.coredevice.feature.getdisplayinfo",
+                plist::Dictionary::new(),
+            )
             .await
-            .map_err(|e| IscrcpyError::Device(format!("连接 deviceinfo 失败: {e}")))?;
-        let mut client = CoreDeviceServiceClient::new(stream).await?;
-        let val = client
-            .invoke_with_plist("com.apple.coredevice.feature.getdisplayinfo", plist::Dictionary::new())
-            .await?;
+        {
+            Ok(v) => v,
+            Err(e) => {
+                // Force a fresh service stream on the next call.
+                self.display_info_client = None;
+                return Err(e.into());
+            }
+        };
 
         let mut metrics = DisplayMetrics::default();
         if let Some(root) = val.as_dictionary() {
@@ -179,12 +202,19 @@ impl UsbRsdTunnel {
 /// Enumerate all connected iOS/iPadOS devices via `usbmuxd` (USB prioritized first).
 pub async fn list_devices() -> Result<Vec<DeviceInfo>> {
     let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
-    let mut mux = addr
-        .connect(1)
-        .await
-        .map_err(|e| IscrcpyError::Device(format!("无法连接 Apple Mobile Device Service (usbmuxd): {e}")))?;
+    let mut mux = addr.connect(1).await.map_err(|e| {
+        IscrcpyError::Device(format!(
+            "无法连接 Apple Mobile Device Service (usbmuxd): {e}"
+        ))
+    })?;
     let mut devs = mux.get_devices().await?;
-    devs.sort_by_key(|d| if d.connection_type == Connection::Usb { 0 } else { 1 });
+    devs.sort_by_key(|d| {
+        if d.connection_type == Connection::Usb {
+            0
+        } else {
+            1
+        }
+    });
 
     let mut out = Vec::with_capacity(devs.len());
     for d in devs {
@@ -258,8 +288,7 @@ pub async fn has_usb_device_on_system_usbmuxd(udid: &str) -> bool {
         return false;
     };
     devs.iter().any(|d| {
-        d.connection_type == Connection::Usb
-            && crate::usb::libusb0::serials_equal(&d.udid, udid)
+        d.connection_type == Connection::Usb && crate::usb::libusb0::serials_equal(&d.udid, udid)
     })
 }
 
@@ -276,7 +305,13 @@ pub async fn connect_usb_tunnel_fast_at(
         .map_err(|e| IscrcpyError::Device(format!("无法连接 usbmuxd: {e}")))?;
 
     let mut devs = mux.get_devices().await?;
-    devs.sort_by_key(|d| if d.connection_type == Connection::Usb { 0 } else { 1 });
+    devs.sort_by_key(|d| {
+        if d.connection_type == Connection::Usb {
+            0
+        } else {
+            1
+        }
+    });
     let dev = devs
         .into_iter()
         .find(|d| crate::usb::libusb0::serials_equal(&d.udid, &known_info.udid))
@@ -300,13 +335,25 @@ pub async fn connect_usb_tunnel_at(
 
     let dev: UsbmuxdDevice = if let Some(target_udid) = udid {
         let mut devs = mux.get_devices().await?;
-        devs.sort_by_key(|d| if d.connection_type == Connection::Usb { 0 } else { 1 });
+        devs.sort_by_key(|d| {
+            if d.connection_type == Connection::Usb {
+                0
+            } else {
+                1
+            }
+        });
         devs.into_iter()
             .find(|d| crate::usb::libusb0::serials_equal(&d.udid, target_udid))
             .ok_or(IscrcpyError::NoDevice)?
     } else {
         let mut devs = mux.get_devices().await?;
-        devs.sort_by_key(|d| if d.connection_type == Connection::Usb { 0 } else { 1 });
+        devs.sort_by_key(|d| {
+            if d.connection_type == Connection::Usb {
+                0
+            } else {
+                1
+            }
+        });
         devs.into_iter().next().ok_or(IscrcpyError::NoDevice)?
     };
 
@@ -317,9 +364,7 @@ pub async fn connect_usb_tunnel_at(
 
     // If CoreDevice Universal HID service is missing, Personalized DDI is likely not mounted yet.
     if !tunnel.has_service("com.apple.coredevice.hid.universalhidservice") && auto_mount_ddi {
-        log::info!(
-            "CoreDevice HID 服务未就绪（DDI 未挂载），尝试自动挂载 Personalized DDI..."
-        );
+        log::info!("CoreDevice HID 服务未就绪（DDI 未挂载），尝试自动挂载 Personalized DDI...");
         if try_mount_ddi_helper(&info.udid) {
             // Re-open tunnel so newly started DDI daemons appear in RSD service table.
             drop(tunnel);
@@ -334,10 +379,7 @@ pub async fn connect_usb_tunnel_at(
 
 /// Resolve a USB device (by explicit UDID or auto-selecting the first USB device) on the default
 /// system `usbmuxd` and open a userspace CoreDevice/RSD IPv6 tunnel.
-pub async fn connect_usb_tunnel(
-    udid: Option<&str>,
-    auto_mount_ddi: bool,
-) -> Result<UsbRsdTunnel> {
+pub async fn connect_usb_tunnel(udid: Option<&str>, auto_mount_ddi: bool) -> Result<UsbRsdTunnel> {
     let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
     connect_usb_tunnel_at(addr, udid, auto_mount_ddi).await
 }
@@ -364,6 +406,7 @@ async fn open_tunnel_inner(info: DeviceInfo, provider: UsbmuxdProvider) -> Resul
         tunnel_info,
         adapter: handle,
         handshake,
+        display_info_client: None,
     })
 }
 
@@ -371,13 +414,19 @@ async fn open_tunnel_inner(info: DeviceInfo, provider: UsbmuxdProvider) -> Resul
 /// when the device has not yet mounted DDI after reboot.
 fn try_mount_ddi_helper(udid: &str) -> bool {
     // 1. Check XCodeCross xcross-deploy if installed
-    let candidates = [
-        PathBuf::from(r"D:\XCodeCross\tools\xcross-deploy\xcross-deploy.cmd"),
-    ];
+    let candidates = [PathBuf::from(
+        r"D:\XCodeCross\tools\xcross-deploy\xcross-deploy.cmd",
+    )];
     for cmd_path in &candidates {
         if cmd_path.exists() {
             if let Ok(status) = Command::new("cmd")
-                .args(["/C", &cmd_path.to_string_lossy(), "--udid", udid, "mount-ddi"])
+                .args([
+                    "/C",
+                    &cmd_path.to_string_lossy(),
+                    "--udid",
+                    udid,
+                    "mount-ddi",
+                ])
                 .status()
             {
                 if status.success() {
