@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::keymap::vk_name_to_vk;
 
 fn default_name() -> String {
-    "未命名键位".into()
+    crate::t!("未命名键位")
 }
 fn default_opacity() -> f32 {
     0.5
@@ -96,7 +96,7 @@ pub enum ResolvedBinding {
 
 impl Binding {
     fn parse_key(name: &str) -> Result<u16, String> {
-        vk_name_to_vk(name).ok_or_else(|| format!("未知按键名: {name}"))
+        vk_name_to_vk(name).ok_or_else(|| crate::t!("未知按键名: {}", name))
     }
 
     pub fn resolve(&self) -> Result<ResolvedBinding, String> {
@@ -141,7 +141,7 @@ impl Binding {
                     Some("left") => Some(0),
                     Some("middle") => Some(1),
                     Some("right") => Some(2),
-                    Some(other) => return Err(format!("未知鼠标按键: {other}")),
+                    Some(other) => return Err(crate::t!("未知鼠标按键: {}", other)),
                     None => None,
                 },
                 vk: key.as_deref().map(Self::parse_key).transpose()?,
@@ -216,14 +216,14 @@ pub struct ResolvedKeymap {
 impl KeymapProfile {
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
         let text = std::fs::read_to_string(path.as_ref())
-            .map_err(|e| format!("读取键位配置失败: {e}"))?;
-        serde_json::from_str(&text).map_err(|e| format!("解析键位配置失败: {e}"))
+            .map_err(|e| crate::t!("读取键位配置失败: {}", e))?;
+        serde_json::from_str(&text).map_err(|e| crate::t!("解析键位配置失败: {}", e))
     }
 
     pub fn save(&self, path: impl AsRef<std::path::Path>) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("序列化键位配置失败: {e}"))?;
-        std::fs::write(path.as_ref(), text).map_err(|e| format!("写入键位配置失败: {e}"))
+            .map_err(|e| crate::t!("序列化键位配置失败: {}", e))?;
+        std::fs::write(path.as_ref(), text).map_err(|e| crate::t!("写入键位配置失败: {}", e))
     }
 
     pub fn resolve(&self) -> Result<ResolvedKeymap, String> {
@@ -231,7 +231,7 @@ impl KeymapProfile {
         for (i, b) in self.bindings.iter().enumerate() {
             bindings.push(
                 b.resolve()
-                    .map_err(|e| format!("键位条目 #{i} 解析失败: {e}"))?,
+                    .map_err(|e| crate::t!("键位条目 #{} 解析失败: {}", i, e))?,
             );
         }
         Ok(ResolvedKeymap {
@@ -246,7 +246,7 @@ impl KeymapProfile {
     /// Built-in FPS/action-game preset (WASD joystick + mouse look + Space/E taps).
     pub fn builtin_default() -> Self {
         Self {
-            name: "内置 FPS 方案".into(),
+            name: crate::t!("内置 FPS 方案"),
             opacity: 0.55,
             show_overlay: true,
             bindings: vec![

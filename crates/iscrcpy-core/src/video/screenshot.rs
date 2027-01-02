@@ -19,13 +19,13 @@ pub async fn capture_single_png(tunnel: &mut UsbRsdTunnel) -> Result<Vec<u8>> {
         .handshake
         .services
         .get("com.apple.instruments.dtservicehub")
-        .ok_or_else(|| IscrcpyError::Video("设备未暴露 dtservicehub".into()))?
+        .ok_or_else(|| IscrcpyError::Video(crate::t!("设备未暴露 dtservicehub")))?
         .port;
     let stream = tunnel
         .adapter
         .connect(dvt_port)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("连接 DVT 截屏端口失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("连接 DVT 截屏端口失败: {}", e)))?;
     let mut rsc = RemoteServerClient::new(stream);
     rsc.read_message(0).await?;
     let mut ss = ScreenshotClient::new(&mut rsc).await?;
@@ -95,13 +95,13 @@ pub async fn run_screenshot_stream(
         .handshake
         .services
         .get("com.apple.instruments.dtservicehub")
-        .ok_or_else(|| IscrcpyError::Video("设备未暴露 dtservicehub".into()))?
+        .ok_or_else(|| IscrcpyError::Video(crate::t!("设备未暴露 dtservicehub")))?
         .port;
     let stream = tunnel
         .adapter
         .connect(dvt_port)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("连接 DVT 截屏服务端口失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("连接 DVT 截屏服务端口失败: {}", e)))?;
     let mut rsc = RemoteServerClient::new(stream);
     rsc.read_message(0).await?;
     let mut ss = ScreenshotClient::new(&mut rsc).await?;
@@ -113,7 +113,7 @@ pub async fn run_screenshot_stream(
                 match res {
                     Ok(b) => b,
                     Err(e) => {
-                        log::warn!("DVT 截屏失败: {e}");
+                        log::warn!("{}", crate::t!("DVT 截屏失败: {}", e));
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     }
@@ -136,11 +136,11 @@ pub fn decode_png_to_bgra(png_bytes: &[u8], pts_us: u64) -> Result<DecodedFrame>
     decoder.set_transformations(png::Transformations::STRIP_16 | png::Transformations::EXPAND);
     let mut reader = decoder
         .read_info()
-        .map_err(|e| IscrcpyError::Decode(format!("PNG 解析失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Decode(crate::t!("PNG 解析失败: {}", e)))?;
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader
         .next_frame(&mut buf)
-        .map_err(|e| IscrcpyError::Decode(format!("PNG 解码失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Decode(crate::t!("PNG 解码失败: {}", e)))?;
     let src = &buf[..info.buffer_size()];
     let w = info.width;
     let h = info.height;
@@ -179,8 +179,9 @@ pub fn decode_png_to_bgra(png_bytes: &[u8], pts_us: u64) -> Result<DecodedFrame>
             }
         }
         other => {
-            return Err(IscrcpyError::Decode(format!(
-                "不支持的 PNG 颜色格式: {other:?}"
+            return Err(IscrcpyError::Decode(crate::t!(
+                "不支持的 PNG 颜色格式: {}",
+                format!("{other:?}")
             )));
         }
     }

@@ -33,21 +33,26 @@ pub async fn run_usb_agent_stream(
     let mux = addr
         .connect(1)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("连接 usbmuxd 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("连接 usbmuxd 失败: {}", e)))?;
     let idev = mux
         .connect_to_device(device_id, port, "iscrcpy-usb-video")
         .await
         .map_err(|e| {
-            IscrcpyError::Video(format!(
-                "无法连接 iOS ReplayKit USB 推流端口 {port}（请先在设备上启动 iScrcpy 屏幕录制扩展）: {e}"
+            IscrcpyError::Video(crate::t!(
+                "无法连接 iOS ReplayKit USB 推流端口 {}（请先在设备上启动 iScrcpy 屏幕录制扩展）: {}",
+                port,
+                e
             ))
         })?;
     let mut socket = idev
         .get_socket()
-        .ok_or_else(|| IscrcpyError::Video("usbmux socket 未建立".into()))?;
+        .ok_or_else(|| IscrcpyError::Video(crate::t!("usbmux socket 未建立")))?;
 
     mailbox.set_backend_name("ReplayKit USB (H.264/HEVC)");
-    log::info!("已通过纯 USB usbmux 连接到设备推流端口 {port}");
+    log::info!(
+        "{}",
+        crate::t!("已通过纯 USB usbmux 连接到设备推流端口 {}", port)
+    );
 
     let mut decoder: Option<(VideoCodec, VideoDecoder)> = None;
     let mut header = [0u8; 20];
@@ -68,9 +73,9 @@ pub async fn run_usb_agent_stream(
         };
 
         if header[0..4] != FRAME_MAGIC {
-            return Err(IscrcpyError::Video(format!(
-                "USB 视频帧魔数错误: {:02x?}",
-                &header[0..4]
+            return Err(IscrcpyError::Video(crate::t!(
+                "USB 视频帧魔数错误: {}",
+                format!("{:02x?}", &header[0..4])
             )));
         }
         let codec = match header[4] {
@@ -80,7 +85,7 @@ pub async fn run_usb_agent_stream(
         let pts_us = u64::from_be_bytes(header[8..16].try_into().unwrap());
         let len = u32::from_be_bytes(header[16..20].try_into().unwrap()) as usize;
         if len == 0 || len > MAX_PACKET_SIZE {
-            return Err(IscrcpyError::Video(format!("非法 USB 视频包长度: {len}")));
+            return Err(IscrcpyError::Video(crate::t!("非法 USB 视频包长度: {}", len)));
         }
 
         let mut payload = vec![0u8; len];

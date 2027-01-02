@@ -24,7 +24,7 @@ pub async fn resolve_provider(
     let mut mux = addr
         .connect(1)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("连接 usbmuxd 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("连接 usbmuxd 失败: {}", e)))?;
     let devs = mux.get_devices().await?;
     let dev = devs
         .into_iter()
@@ -41,12 +41,12 @@ pub async fn install_ipa(
 ) -> Result<String> {
     let bytes = std::fs::read(ipa_path)?;
     if bytes.is_empty() {
-        return Err(IscrcpyError::Device("IPA 文件为空".into()));
+        return Err(IscrcpyError::Device(crate::t!("IPA 文件为空")));
     }
     let provider = resolve_provider(bridge_addr, udid).await?;
     let mut afc = AfcClient::connect(&provider)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("连接 AFC 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("连接 AFC 失败: {}", e)))?;
     let file_name = ipa_path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -64,20 +64,24 @@ pub async fn install_ipa(
     let mut fd = afc
         .open(remote_path.clone(), AfcFopenMode::WrOnly)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("在设备创建临时 IPA 文件失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("在设备创建临时 IPA 文件失败: {}", e)))?;
     fd.write_entire(&bytes).await.map_err(|e| {
-        IscrcpyError::Device(format!("上传 IPA 到设备失败（{} 字节）: {e}", bytes.len()))
+        IscrcpyError::Device(crate::t!(
+            "上传 IPA 到设备失败（{} 字节）: {}",
+            bytes.len(),
+            e
+        ))
     })?;
     fd.close().await.ok();
     drop(afc);
 
     let mut installer = InstallationProxyClient::connect(&provider)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("连接 installation_proxy 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("连接 installation_proxy 失败: {}", e)))?;
     installer
         .install(remote_path.clone(), None)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("安装 IPA 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("安装 IPA 失败: {}", e)))?;
     Ok(remote_path)
 }
 

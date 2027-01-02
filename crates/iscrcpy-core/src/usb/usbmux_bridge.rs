@@ -462,7 +462,7 @@ impl MuxConnection {
                 let deadline = Instant::now() + Duration::from_secs(15);
                 loop {
                     if st.closed {
-                        return Err(IscrcpyError::Device("usbmux 连接已关闭".into()));
+                        return Err(IscrcpyError::Device(crate::t!("usbmux 连接已关闭")));
                     }
                     let inflight = st.tx_seq.wrapping_sub(st.rx_ack);
                     let avail = st.rx_win.saturating_sub(inflight) as usize;
@@ -476,7 +476,7 @@ impl MuxConnection {
                     }
                     let rem = deadline.saturating_duration_since(Instant::now());
                     if rem.is_zero() {
-                        return Err(IscrcpyError::Device("usbmux 发送窗口超时".into()));
+                        return Err(IscrcpyError::Device(crate::t!("usbmux 发送窗口超时")));
                     }
                     let (s, _) = self.cv.wait_timeout(st, rem).unwrap();
                     st = s;
@@ -595,7 +595,7 @@ impl MuxDevice {
         let pkt = {
             let mut tx = self.tx.lock().unwrap();
             if let Some(reason) = &tx.failed {
-                return Err(IscrcpyError::Device(format!("usbmux 通道已失效: {reason}")));
+                return Err(IscrcpyError::Device(crate::t!("usbmux 通道已失效: {}", reason)));
             }
             if tx.version >= 2 {
                 if proto == PROTO_SETUP {
@@ -610,7 +610,7 @@ impl MuxDevice {
             }
         };
         if pkt.len() > USB_MTU {
-            return Err(IscrcpyError::Device("usbmux 包超过 USB_MTU".into()));
+            return Err(IscrcpyError::Device(crate::t!("usbmux 包超过 USB_MTU")));
         }
         self.usb.bulk_write(&pkt, 2000)?;
         if pkt.len() % self.wmax_out == 0 {
@@ -644,7 +644,7 @@ impl MuxDevice {
         while !*r {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
-                return Err(IscrcpyError::Device("USB USBMux VERSION 握手超时".into()));
+                return Err(IscrcpyError::Device(crate::t!("USB USBMux VERSION 握手超时")));
             }
             let (g, _) = self.ready_cv.wait_timeout(r, rem).unwrap();
             r = g;
@@ -680,10 +680,13 @@ impl MuxDevice {
                 let major = u32::from_be_bytes([body[0], body[1], body[2], body[3]]);
                 let minor = u32::from_be_bytes([body[4], body[5], body[6], body[7]]);
                 if major != 1 && major != 2 {
-                    self.abort_all(format!("不支持的 usbmux 协议版本 {major}.{minor}"));
+                    self.abort_all(crate::t!("不支持的 usbmux 协议版本 {}.{}", major, minor));
                     return;
                 }
-                log::info!("USB USBMux 设备握手成功: v{major}.{minor}");
+                log::info!(
+                    "{}",
+                    crate::t!("USB USBMux 设备握手成功: v{}.{}", major, minor)
+                );
                 self.tx.lock().unwrap().version = major;
                 if major >= 2 {
                     let _ = self.send_packet(PROTO_SETUP, &[0x07]);
@@ -924,7 +927,7 @@ impl LocalUsbMuxBridge {
             LibUsb0InterfaceHandle::open_usbmux_coexistent(&target, active_qt_cfg)
         })
         .await
-        .map_err(|e| IscrcpyError::Device(format!("打开 USBMux 共存线程失败: {e}")))??;
+        .map_err(|e| IscrcpyError::Device(crate::t!("打开 USBMux 共存线程失败: {}", e)))??;
 
         let usb = Arc::new(usb_handle);
         let mux = MuxDevice::new(Arc::clone(&usb));
@@ -949,7 +952,7 @@ impl LocalUsbMuxBridge {
                         }
                         Err(e) => {
                             if !stop_r.load(Ordering::Relaxed) {
-                                log::warn!("USB USBMux 读线程退出: {e}");
+                                log::warn!("{}", crate::t!("USB USBMux 读线程退出: {}", e));
                                 mux_r.abort_all(e.to_string());
                             }
                             break;
@@ -957,7 +960,7 @@ impl LocalUsbMuxBridge {
                     }
                 }
             })
-            .map_err(|e| IscrcpyError::Device(format!("创建 USBMux 读线程失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Device(crate::t!("创建 USBMux 读线程失败: {}", e)))?;
 
         // Kick off VERSION(2, 0) handshake and wait up to 5s
         let mux_hs = Arc::clone(&mux);
@@ -966,7 +969,7 @@ impl LocalUsbMuxBridge {
             mux_hs.wait_ready(Duration::from_secs(5))
         })
         .await
-        .map_err(|e| IscrcpyError::Device(format!("USBMux 握手任务异常: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("USBMux 握手任务异常: {}", e)))?;
 
         if let Err(e) = hs_res {
             stop_flag.store(true, Ordering::SeqCst);
@@ -977,7 +980,7 @@ impl LocalUsbMuxBridge {
 
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .map_err(|e| IscrcpyError::Device(format!("绑定本地 usbmuxd 端口失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Device(crate::t!("绑定本地 usbmuxd 端口失败: {}", e)))?;
         let addr = listener.local_addr()?;
         let (server_stop_tx, mut server_stop_rx) = watch::channel(false);
 
@@ -1006,9 +1009,12 @@ impl LocalUsbMuxBridge {
         });
 
         log::info!(
-            "纯 Rust 本地 USBMux 共存服务已启动于 {} (UDID={})",
-            addr,
-            format_dashed_udid(udid)
+            "{}",
+            crate::t!(
+                "纯 Rust 本地 USBMux 共存服务已启动于 {} (UDID={})",
+                addr,
+                format_dashed_udid(udid)
+            )
         );
 
         Ok(Self {

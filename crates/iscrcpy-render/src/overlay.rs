@@ -5,6 +5,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use iscrcpy_core::input_map::{ResolvedBinding, ResolvedKeymap};
+use iscrcpy_core::t;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
@@ -184,7 +185,7 @@ impl OverlayRenderer {
         unsafe {
             let dc = CreateCompatibleDC(None);
             if dc.0.is_null() {
-                return Err("CreateCompatibleDC 失败".into());
+                return Err(t!("CreateCompatibleDC 失败"));
             }
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -201,10 +202,10 @@ impl OverlayRenderer {
             };
             let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
             let bitmap = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                .map_err(|e| format!("CreateDIBSection 失败: {e}"))?;
+                .map_err(|e| t!("CreateDIBSection 失败: {}", e))?;
             if bits.is_null() {
                 let _ = DeleteDC(dc);
-                return Err("CreateDIBSection 返回空指针".into());
+                return Err(t!("CreateDIBSection 返回空指针"));
             }
             let old = SelectObject(dc, HGDIOBJ(bitmap.0));
             self.dc = Some(dc);
@@ -358,7 +359,7 @@ impl OverlayRenderer {
                             if let Some(f) = fonts.as_ref() {
                                 SelectObject(dc, HGDIOBJ(f.small.0));
                             }
-                            let tw = text_width(dc, label, s);
+                            let tw = text_width(dc, &label, s);
                             let pw = (tw as f32 + 20.0 * s).round() as i32;
                             let ph = (24.0 * s).round() as i32;
                             let tx = (hit.x + (hit.w - pw) / 2)
@@ -380,7 +381,7 @@ impl OverlayRenderer {
                             );
                             draw_text(
                                 dc,
-                                label,
+                                &label,
                                 tx,
                                 ty,
                                 pw,
@@ -930,19 +931,19 @@ impl OverlayRenderer {
             let pad = (6.0 * s).round() as i32;
             let x = w - menu_w - (8.0 * s) as i32;
             let y = (36.0 * s).round() as i32 + (6.0 * s) as i32;
-            let items: Vec<(&str, &str, MenuAction, bool)> = vec![
-                ("1:1", "1:1 原始像素", MenuAction::OneToOne, model.one_to_one),
-                ("框", "纯净无边框模式", MenuAction::Borderless, model.borderless),
-                ("\u{E9D9}", "状态 HUD", MenuAction::Hud, model.show_hud),
-                ("\u{E765}", "键位叠加层", MenuAction::KeymapOverlay, model.keymap_overlay_visible),
-                ("\u{E7C8}", if model.macro_recording { "停止宏录制" } else { "开始宏录制" }, MenuAction::MacroRecord, model.macro_recording),
-                ("\u{E768}", "回放上次宏", MenuAction::MacroReplay, false),
-                ("\u{E767}", "音量 +", MenuAction::VolumeUp, false),
-                ("\u{E993}", "音量 -", MenuAction::VolumeDown, false),
-                ("\u{E7E7}", "通知中心", MenuAction::NotificationCenter, false),
-                ("\u{E72E}", "锁屏", MenuAction::LockScreen, false),
-                ("\u{E7AD}", "旋转屏幕", MenuAction::Rotate, false),
-                ("\u{E895}", "立即重连", MenuAction::Reconnect, false),
+            let items: Vec<(&str, String, MenuAction, bool)> = vec![
+                ("1:1", t!("1:1 原始像素"), MenuAction::OneToOne, model.one_to_one),
+                ("框", t!("纯净无边框模式"), MenuAction::Borderless, model.borderless),
+                ("\u{E9D9}", t!("状态 HUD"), MenuAction::Hud, model.show_hud),
+                ("\u{E765}", t!("键位叠加层"), MenuAction::KeymapOverlay, model.keymap_overlay_visible),
+                ("\u{E7C8}", if model.macro_recording { t!("停止宏录制") } else { t!("开始宏录制") }, MenuAction::MacroRecord, model.macro_recording),
+                ("\u{E768}", t!("回放上次宏"), MenuAction::MacroReplay, false),
+                ("\u{E767}", t!("音量 +"), MenuAction::VolumeUp, false),
+                ("\u{E993}", t!("音量 -"), MenuAction::VolumeDown, false),
+                ("\u{E7E7}", t!("通知中心"), MenuAction::NotificationCenter, false),
+                ("\u{E72E}", t!("锁屏"), MenuAction::LockScreen, false),
+                ("\u{E7AD}", t!("旋转屏幕"), MenuAction::Rotate, false),
+                ("\u{E895}", t!("立即重连"), MenuAction::Reconnect, false),
             ];
             let menu_h = row_h * items.len() as i32 + pad * 2;
             rounded_rect(dc, x, y, menu_w, menu_h, (10.0 * s) as i32, C_PANEL, C_PANEL_BORDER);
@@ -1304,8 +1305,8 @@ fn keymap_scale(model: &OverlayModel) -> f32 {
 
 fn pretty_key_label(label: &str) -> String {
     match label {
-        "Space" => "空格".into(),
-        "Enter" => "回车".into(),
+        "Space" => t!("空格"),
+        "Enter" => t!("回车"),
         "Escape" => "Esc".into(),
         "ShiftLeft" | "ShiftRight" => "Shift".into(),
         "ControlLeft" | "ControlRight" => "Ctrl".into(),
@@ -1363,7 +1364,7 @@ fn keymap_label_layout(
                     (vx + x * vw).round() as i32,
                     (vy + y * vh).round() as i32,
                     r,
-                    "视角".to_string(),
+                    t!("视角"),
                 )
             }
         };
@@ -1383,17 +1384,17 @@ fn keymap_label_layout(
     out
 }
 
-fn action_tooltip(action: Action) -> Option<&'static str> {
+fn action_tooltip(action: Action) -> Option<String> {
     match action {
-        Action::Sync => Some("多设备同步控制"),
-        Action::Mute => Some("静音 / 取消静音"),
-        Action::Screenshot => Some("截图并复制到剪贴板"),
-        Action::Record => Some("开始 / 停止录制 MP4"),
-        Action::KeymapToggle => Some("键鼠映射 (F8)"),
-        Action::More => Some("更多功能"),
-        Action::Minimize => Some("最小化"),
-        Action::Maximize => Some("最大化 / 还原"),
-        Action::Close => Some("关闭"),
+        Action::Sync => Some(t!("多设备同步控制")),
+        Action::Mute => Some(t!("静音 / 取消静音")),
+        Action::Screenshot => Some(t!("截图并复制到剪贴板")),
+        Action::Record => Some(t!("开始 / 停止录制 MP4")),
+        Action::KeymapToggle => Some(t!("键鼠映射 (F8)")),
+        Action::More => Some(t!("更多功能")),
+        Action::Minimize => Some(t!("最小化")),
+        Action::Maximize => Some(t!("最大化 / 还原")),
+        Action::Close => Some(t!("关闭")),
         Action::Tab(_) | Action::MenuItem(_) => None,
     }
 }

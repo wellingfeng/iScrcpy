@@ -2,6 +2,8 @@
 //! MuMu-style dark custom title bar, multi-device tabs, synchronized control, event-driven
 //! zero-latency frame wake, key/mouse mapping, drag-and-drop, macro record/replay and hotkeys.
 
+mod i18n_en;
+
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
@@ -18,6 +20,7 @@ use iscrcpy_core::control::ControlHandle;
 use iscrcpy_core::device::DisplayMetrics;
 use iscrcpy_core::input_map::ResolvedKeymap;
 use iscrcpy_core::recorder::Recorder;
+use iscrcpy_core::t;
 use iscrcpy_core::video::FrameMailbox;
 
 /// Device target used by drag-and-drop IPA install (bridge address + UDID).
@@ -98,6 +101,8 @@ pub struct WindowExit {
 
 #[cfg(windows)]
 pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Result<WindowExit, String> {
+    iscrcpy_core::i18n::register(crate::i18n_en::RENDER_EN);
+
     use std::cell::{Cell, RefCell};
 
     use iscrcpy_core::control::{ControlCommand, NormPoint};
@@ -555,11 +560,12 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 let tab = ui.tabs.get(active);
                 let st = tab.map(|t| t.mailbox.stats()).unwrap_or_default();
                 let backend = tab.map(|t| t.mailbox.backend_name()).unwrap_or_default();
+                let backend_disp = iscrcpy_core::i18n::tr(&backend);
                 let hud = if ui.hud_text.is_empty() {
                     if st.width > 0 {
-                        format!("{:.1} FPS · {}×{} · {}", st.fps, st.width, st.height, backend)
+                        format!("{:.1} FPS · {}×{} · {}", st.fps, st.width, st.height, backend_disp)
                     } else {
-                        backend.clone()
+                        backend_disp
                     }
                 } else {
                     ui.hud_text.clone()
@@ -598,9 +604,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 let banner_text = tab.and_then(|t| {
                     let bn = t.mailbox.backend_name();
                     if bn.contains("断开") || bn.contains("异常") {
-                        Some("设备连接已断开，正在尝试重连…".to_string())
+                        Some(t!("设备连接已断开，正在尝试重连…"))
                     } else if bn.contains("等待") || bn.contains("连接中") {
-                        Some("正在连接 iPad / iPhone 纯 USB 画面…".to_string())
+                        Some(t!("正在连接 iPad / iPhone 纯 USB 画面…"))
                     } else {
                         None
                     }
@@ -691,7 +697,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         ui.overlay_dirty = false;
                     }
                 }
-                Err(e) => log::warn!("绘制覆盖层失败: {e}"),
+                Err(e) => log::warn!("{}", t!("绘制覆盖层失败: {}", e)),
             }
             if let Ok(r) = self.renderer.try_borrow() {
                 r.render();
@@ -706,7 +712,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 return;
             };
             let st = tab.mailbox.stats();
-            let backend = tab.mailbox.backend_name();
+            let backend = iscrcpy_core::i18n::tr(&tab.mailbox.backend_name());
             let mut text = if st.width > 0 {
                 format!(
                     "{:.1} FPS · {}×{} · {}",
@@ -716,7 +722,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 backend
             };
             if ui.sync_control && ui.tabs.len() > 1 {
-                text.push_str(&format!(" · 同步 {} 台", ui.tabs.len()));
+                text.push_str(&t!(" · 同步 {} 台", ui.tabs.len()));
             }
             let recording = tab.recorder.is_recording();
             let changed = text != ui.hud_text || recording;
@@ -752,9 +758,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         ui.sync_control
                     };
                     self.toast(if on {
-                        "已开启多设备同步控制"
+                        t!("已开启多设备同步控制")
                     } else {
-                        "已关闭多设备同步控制"
+                        t!("已关闭多设备同步控制")
                     });
                 }
                 Action::Mute => self.toggle_audio_mute(),
@@ -797,7 +803,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                             if let Ok(mut r) = self.renderer.try_borrow_mut() {
                                 r.set_scale_mode(mode);
                             }
-                            self.toast(if one { "1:1 原始像素" } else { "自适应窗口" });
+                            self.toast(if one { t!("1:1 原始像素") } else { t!("自适应窗口") });
                         }
                         MenuAction::Borderless => self.toggle_borderless(hwnd),
                         MenuAction::Hud => {
@@ -807,11 +813,11 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                                 ui.overlay_dirty = true;
                                 ui.show_hud
                             };
-                            self.toast(if on { "已显示状态 HUD" } else { "已隐藏状态 HUD" });
+                            self.toast(if on { t!("已显示状态 HUD") } else { t!("已隐藏状态 HUD") });
                         }
                         MenuAction::KeymapOverlay => {
                             if !self.ui.borrow().keymap_enabled {
-                                self.toast("键位叠加层仅在开启键鼠映射时可用（F8 开启）");
+                                self.toast(t!("键位叠加层仅在开启键鼠映射时可用（F8 开启）"));
                                 return;
                             }
                             let on = {
@@ -820,7 +826,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                                 ui.overlay_dirty = true;
                                 ui.keymap_overlay_visible
                             };
-                            self.toast(if on { "已显示键位叠加层" } else { "已隐藏键位叠加层" });
+                            self.toast(if on { t!("已显示键位叠加层") } else { t!("已隐藏键位叠加层") });
                         }
                         MenuAction::MacroRecord => self.toggle_macro_recording(),
                         MenuAction::MacroReplay => self.replay_last_macro(),
@@ -828,15 +834,15 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         MenuAction::VolumeDown => self.adjust_audio_volume(-0.1),
                         MenuAction::NotificationCenter => {
                             self.send_cmd(ControlCommand::NotificationCenter);
-                            self.toast("通知中心");
+                            self.toast(t!("通知中心"));
                         }
                         MenuAction::LockScreen => {
                             self.send_cmd(ControlCommand::LockScreen);
-                            self.toast("锁屏");
+                            self.toast(t!("锁屏"));
                         }
                         MenuAction::Rotate => {
                             self.send_cmd(ControlCommand::Rotate { clockwise: true });
-                            self.toast("旋转屏幕");
+                            self.toast(t!("旋转屏幕"));
                         }
                         MenuAction::Reconnect => {
                             let ui = self.ui.borrow();
@@ -844,7 +850,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                                 t.mailbox.request_reconnect();
                             }
                             drop(ui);
-                            self.toast("已请求重新连接设备");
+                            self.toast(t!("已请求重新连接设备"));
                         }
                     }
                 }
@@ -874,12 +880,12 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             if !has_audio {
                 self.send_cmd(ControlCommand::VolumeMute);
                 self.toast(if next {
-                    "已发送 iPad 静音键（电脑播放 USB 音频请加 --qt-audio）"
+                    t!("已发送 iPad 静音键（电脑播放 USB 音频请加 --qt-audio）")
                 } else {
-                    "已发送 iPad 音量恢复键"
+                    t!("已发送 iPad 音量恢复键")
                 });
             } else {
-                self.toast(if next { "已静音电脑播放" } else { "已取消电脑静音" });
+                self.toast(if next { t!("已静音电脑播放") } else { t!("已取消电脑静音") });
             }
         }
 
@@ -906,13 +912,14 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             if !has_audio {
                 if delta >= 0.0 {
                     self.send_cmd(ControlCommand::VolumeUp);
-                    self.toast("iPad 音量 +（电脑播放 USB 音频请加 --qt-audio）");
+                    self.toast(t!("iPad 音量 +（电脑播放 USB 音频请加 --qt-audio）"));
                 } else {
                     self.send_cmd(ControlCommand::VolumeDown);
-                    self.toast("iPad 音量 -（电脑播放 USB 音频请加 --qt-audio）");
+                    self.toast(t!("iPad 音量 -（电脑播放 USB 音频请加 --qt-audio）"));
                 }
             } else {
-                self.toast(format!("电脑播放音量 {:.0}%", vol * 100.0));
+                let pct = format!("{:.0}", vol * 100.0);
+                self.toast(t!("电脑播放音量 {}%", pct));
             }
         }
 
@@ -922,7 +929,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 ui.tabs.get(ui.active).and_then(|t| t.mailbox.latest())
             };
             let Some(frame) = frame else {
-                self.toast("暂无画面可截图");
+                self.toast(t!("暂无画面可截图"));
                 return;
             };
             let ts = std::time::SystemTime::now()
@@ -939,10 +946,10 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             let copied = write_win_clipboard_dib(&frame);
             let saved = frame.save_png(&path);
             match (saved, copied) {
-                (Ok(()), true) => self.toast(format!("截图已保存并复制到剪贴板: {file_name}")),
-                (Ok(()), false) => self.toast(format!("截图已保存: {file_name}")),
-                (Err(e), true) => self.toast(format!("截图已复制到剪贴板（保存失败: {e}）")),
-                (Err(e), false) => self.toast(format!("截图失败: {e}")),
+                (Ok(()), true) => self.toast(t!("截图已保存并复制到剪贴板: {}", file_name)),
+                (Ok(()), false) => self.toast(t!("截图已保存: {}", file_name)),
+                (Err(e), true) => self.toast(t!("截图已复制到剪贴板（保存失败: {}）", e)),
+                (Err(e), false) => self.toast(t!("截图失败: {}", e)),
             }
         }
 
@@ -963,10 +970,10 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                     Ok(Some(path)) => {
                         self.ui.borrow_mut().record_started = None;
                         self.ui.borrow_mut().overlay_dirty = true;
-                        self.toast(format!("录制已保存: {}", path.display()));
+                        self.toast(t!("录制已保存: {}", path.display()));
                     }
-                    Ok(None) => self.toast("录制已停止"),
-                    Err(e) => self.toast(format!("停止录制失败: {e}")),
+                    Ok(None) => self.toast(t!("录制已停止")),
+                    Err(e) => self.toast(t!("停止录制失败: {}", e)),
                 }
             } else {
                 let ts = std::time::SystemTime::now()
@@ -986,16 +993,16 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         ui.record_started = Some(Instant::now());
                         ui.overlay_dirty = true;
                         drop(ui);
-                        self.toast(format!("开始录制 MP4: {}", path.display()));
+                        self.toast(t!("开始录制 MP4: {}", path.display()));
                     }
-                    Err(e) => self.toast(format!("启动录制失败: {e}")),
+                    Err(e) => self.toast(t!("启动录制失败: {}", e)),
                 }
             }
         }
 
         fn toggle_keymap_enabled(&self) {
             if self.keymap.is_none() {
-                self.toast("未加载键位配置（--keymap profile.json）");
+                self.toast(t!("未加载键位配置（--keymap profile.json）"));
                 return;
             }
             let (on, overlay) = {
@@ -1009,9 +1016,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             };
             let _ = overlay;
             self.toast(if on {
-                "键鼠映射已开启（F8 关闭 / F9 切换叠加层）"
+                t!("键鼠映射已开启（F8 关闭 / F9 切换叠加层）")
             } else {
-                "键鼠映射已关闭"
+                t!("键鼠映射已关闭")
             });
         }
 
@@ -1032,29 +1039,29 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 match file.save(&path) {
                     Ok(()) => {
                         *self.last_macro_path.borrow_mut() = Some(path.clone());
-                        self.toast(format!("宏已保存（{count} 事件）: {}", path.display()));
+                        self.toast(t!("宏已保存（{} 事件）: {}", count, path.display()));
                     }
-                    Err(e) => self.toast(format!("保存宏失败: {e}")),
+                    Err(e) => self.toast(t!("保存宏失败: {}", e)),
                 }
             } else {
                 let mut ui = self.ui.borrow_mut();
                 ui.macro_rec = Some(MacroRecorder::new());
                 ui.overlay_dirty = true;
                 drop(ui);
-                self.toast("开始录制操作宏（F7 结束）");
+                self.toast(t!("开始录制操作宏（F7 结束）"));
             }
         }
 
         fn replay_last_macro(&self) {
             let path = self.last_macro_path.borrow().clone();
             let Some(path) = path else {
-                self.toast("暂无宏文件，请先按 F7 录制");
+                self.toast(t!("暂无宏文件，请先按 F7 录制"));
                 return;
             };
             let file = match MacroFile::load(&path) {
                 Ok(f) => f,
                 Err(e) => {
-                    self.toast(format!("读取宏失败: {e}"));
+                    self.toast(t!("读取宏失败: {}", e));
                     return;
                 }
             };
@@ -1080,7 +1087,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             self.rt.spawn(async move {
                 let _ = replay_macro(&handle, &file, 1.0, 1, Some(stop)).await;
                 if let Ok(mut s) = shared.lock() {
-                    s.pending_toast = Some(format!("宏回放完成（{events} 事件）"));
+                    s.pending_toast = Some(t!("宏回放完成（{} 事件）", events));
                 }
                 unsafe {
                     let _ = PostMessageW(
@@ -1091,7 +1098,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                     );
                 }
             });
-            self.toast(format!("开始回放宏（{events} 事件）"));
+            self.toast(t!("开始回放宏（{} 事件）", events));
         }
 
         fn toggle_fullscreen(&self, hwnd: HWND) {
@@ -1132,7 +1139,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                     );
                 }
-                self.toast("全屏（F11 / Alt+F / Esc 退出）");
+                self.toast(t!("全屏（F11 / Alt+F / Esc 退出）"));
             } else {
                 let (borderless, saved) = {
                     let mut ui = self.ui.borrow_mut();
@@ -1176,7 +1183,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         );
                     }
                 }
-                self.toast("已退出全屏");
+                self.toast(t!("已退出全屏"));
             }
         }
 
@@ -1210,9 +1217,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                 );
             }
             self.toast(if next_borderless {
-                "纯净无边框模式（Alt+B 退出，适合 OBS 窗口采集）"
+                t!("纯净无边框模式（Alt+B 退出，适合 OBS 窗口采集）")
             } else {
-                "已恢复窗口边框"
+                t!("已恢复窗口边框")
             });
         }
 
@@ -1859,15 +1866,15 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                             .file_name()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        self.toast(format!("正在安装 IPA: {file_name} ..."));
+                        self.toast(t!("正在安装 IPA: {} ...", file_name));
                         self.rt.spawn(async move {
                             let msg = match iscrcpy_core::transfer::install_ipa(
                                 bridge_addr, &udid, &path,
                             )
                             .await
                             {
-                                Ok(_) => format!("IPA 安装成功: {file_name}"),
-                                Err(e) => format!("IPA 安装失败: {e}"),
+                                Ok(_) => t!("IPA 安装成功: {}", file_name),
+                                Err(e) => t!("IPA 安装失败: {}", e),
                             };
                             if let Ok(mut s) = shared.lock() {
                                 s.pending_toast = Some(msg);
@@ -1890,16 +1897,16 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                                     data: bytes,
                                     uti: uti.to_string(),
                                 });
-                                self.toast(format!(
+                                self.toast(t!(
                                     "已将图片写入设备剪贴板: {}",
                                     path.file_name().unwrap_or_default().to_string_lossy()
                                 ));
                             }
-                            Err(e) => self.toast(format!("读取图片失败: {e}")),
+                            Err(e) => self.toast(t!("读取图片失败: {}", e)),
                         }
                     }
                     _ => {
-                        self.toast(format!(
+                        self.toast(t!(
                             "不支持拖放此文件类型: {}",
                             path.file_name().unwrap_or_default().to_string_lossy()
                         ));
@@ -1989,7 +1996,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                         if let Ok(mut r) = self.renderer.try_borrow_mut() {
                             r.set_scale_mode(mode);
                         }
-                        self.toast(if one { "1:1 原始像素" } else { "自适应窗口" });
+                        self.toast(if one { t!("1:1 原始像素") } else { t!("自适应窗口") });
                         return true;
                     }
                     0x42 => {
@@ -2020,9 +2027,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                             ui.sync_control
                         };
                         self.toast(if on {
-                            "已开启多设备同步控制"
+                            t!("已开启多设备同步控制")
                         } else {
-                            "已关闭多设备同步控制"
+                            t!("已关闭多设备同步控制")
                         });
                         return true;
                     }
@@ -2122,9 +2129,9 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
                             ui.overlay_dirty = true;
                             ui.keymap_overlay_visible
                         };
-                        self.toast(if on { "显示键位叠加层" } else { "隐藏键位叠加层" });
+                        self.toast(if on { t!("显示键位叠加层") } else { t!("隐藏键位叠加层") });
                     } else {
-                        self.toast("未加载键位配置");
+                        self.toast(t!("未加载键位配置"));
                     }
                     return true;
                 }
@@ -2181,7 +2188,10 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
         match result {
             Ok(res) => res,
             Err(_) => {
-                log::error!("wnd_proc 捕获内部 panic，已安全拦截 (msg=0x{msg:x})");
+                log::error!(
+                    "{}",
+                    t!("wnd_proc 捕获内部 panic，已安全拦截 (msg=0x{})", format!("{msg:x}"))
+                );
                 if msg == WM_NCCALCSIZE && wparam.0 != 0 {
                     LRESULT(0)
                 } else if msg == WM_ERASEBKGND {
@@ -2751,7 +2761,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             Some(hinstance),
             None,
         )
-        .map_err(|e| format!("CreateWindowExW 失败: {e}"))?;
+        .map_err(|e| t!("CreateWindowExW 失败: {}", e))?;
 
         // DWM dark mode + rounded corners
         let dark: i32 = 1;
@@ -2806,7 +2816,7 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
             })
             .collect();
         if tabs.is_empty() {
-            return Err("没有可显示的设备 Tab".into());
+            return Err(t!("没有可显示的设备 Tab"));
         }
         let keymap = cfg.keymap;
         let keymap_enabled = cfg.keymap_enabled && keymap.is_some();
@@ -3093,5 +3103,5 @@ pub fn run_window(cfg: WindowConfig, rt_handle: tokio::runtime::Handle) -> Resul
 #[cfg(not(windows))]
 pub fn run_window(cfg: WindowConfig, _rt_handle: tokio::runtime::Handle) -> Result<WindowExit, String> {
     let _ = cfg;
-    Err("D3D11 窗口渲染器仅支持 Windows；非 Windows 平台请通过 iscrcpy-core Rust/C ABI 嵌入自定义渲染器".into())
+    Err(t!("D3D11 窗口渲染器仅支持 Windows；非 Windows 平台请通过 iscrcpy-core Rust/C ABI 嵌入自定义渲染器"))
 }

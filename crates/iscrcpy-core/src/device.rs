@@ -107,14 +107,14 @@ impl UsbRsdTunnel {
                 .adapter
                 .connect(port)
                 .await
-                .map_err(|e| IscrcpyError::Device(format!("连接 deviceinfo 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Device(crate::t!("连接 deviceinfo 失败: {}", e)))?;
             let stream: Box<dyn ReadWrite> = Box::new(stream);
             self.display_info_client = Some(CoreDeviceServiceClient::new(stream).await?);
         }
         let client = self
             .display_info_client
             .as_mut()
-            .ok_or_else(|| IscrcpyError::Device("deviceinfo 服务连接未就绪".into()))?;
+            .ok_or_else(|| IscrcpyError::Device(crate::t!("deviceinfo 服务连接未就绪")))?;
         let val = match client
             .invoke_with_plist(
                 "com.apple.coredevice.feature.getdisplayinfo",
@@ -203,9 +203,7 @@ impl UsbRsdTunnel {
 pub async fn list_devices() -> Result<Vec<DeviceInfo>> {
     let addr = UsbmuxdAddr::from_env_var().unwrap_or_default();
     let mut mux = addr.connect(1).await.map_err(|e| {
-        IscrcpyError::Device(format!(
-            "无法连接 Apple Mobile Device Service (usbmuxd): {e}"
-        ))
+        IscrcpyError::Device(crate::t!("无法连接 Apple Mobile Device Service (usbmuxd): {}", e))
     })?;
     let mut devs = mux.get_devices().await?;
     devs.sort_by_key(|d| {
@@ -302,7 +300,7 @@ pub async fn connect_usb_tunnel_fast_at(
     let mut mux = addr
         .connect(1)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("无法连接 usbmuxd: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("无法连接 usbmuxd: {}", e)))?;
 
     let mut devs = mux.get_devices().await?;
     devs.sort_by_key(|d| {
@@ -331,7 +329,7 @@ pub async fn connect_usb_tunnel_at(
     let mut mux = addr
         .connect(1)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("无法连接 usbmuxd: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("无法连接 usbmuxd: {}", e)))?;
 
     let dev: UsbmuxdDevice = if let Some(target_udid) = udid {
         let mut devs = mux.get_devices().await?;
@@ -364,7 +362,10 @@ pub async fn connect_usb_tunnel_at(
 
     // If CoreDevice Universal HID service is missing, Personalized DDI is likely not mounted yet.
     if !tunnel.has_service("com.apple.coredevice.hid.universalhidservice") && auto_mount_ddi {
-        log::info!("CoreDevice HID 服务未就绪（DDI 未挂载），尝试自动挂载 Personalized DDI...");
+        log::info!(
+            "{}",
+            crate::t!("CoreDevice HID 服务未就绪（DDI 未挂载），尝试自动挂载 Personalized DDI...")
+        );
         if try_mount_ddi_helper(&info.udid) {
             // Re-open tunnel so newly started DDI daemons appear in RSD service table.
             drop(tunnel);
@@ -386,8 +387,9 @@ pub async fn connect_usb_tunnel(udid: Option<&str>, auto_mount_ddi: bool) -> Res
 
 async fn open_tunnel_inner(info: DeviceInfo, provider: UsbmuxdProvider) -> Result<UsbRsdTunnel> {
     let proxy = CoreDeviceProxy::connect(&provider).await.map_err(|e| {
-        IscrcpyError::Device(format!(
-            "建立 CoreDeviceProxy 隧道失败（请确认设备已解锁并开启开发者模式）: {e}"
+        IscrcpyError::Device(crate::t!(
+            "建立 CoreDeviceProxy 隧道失败（请确认设备已解锁并开启开发者模式）: {}",
+            e
         ))
     })?;
     let tunnel_info = proxy.tunnel_info().clone();
@@ -397,7 +399,7 @@ async fn open_tunnel_inner(info: DeviceInfo, provider: UsbmuxdProvider) -> Resul
     let rsd_stream = handle
         .connect(rsd_port)
         .await
-        .map_err(|e| IscrcpyError::Device(format!("连接 RSD 端口 {rsd_port} 失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Device(crate::t!("连接 RSD 端口 {} 失败: {}", rsd_port, e)))?;
     let handshake = RsdHandshake::new(rsd_stream).await?;
 
     Ok(UsbRsdTunnel {

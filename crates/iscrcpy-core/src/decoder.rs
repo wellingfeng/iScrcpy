@@ -35,7 +35,7 @@ mod win_mf {
         MF_INIT.call_once(|| unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
-                init_err = Some(format!("MFStartup 失败: {e}"));
+                init_err = Some(crate::t!("MFStartup 失败: {}", e));
             }
         });
         if let Some(e) = init_err {
@@ -115,12 +115,17 @@ mod win_mf {
                     &mut count,
                 )
                 .map_err(|e| {
-                    IscrcpyError::Decode(format!("枚举 {codec:?} 解码器 MFT 失败: {e}"))
+                    IscrcpyError::Decode(crate::t!(
+                        "枚举 {} 解码器 MFT 失败: {}",
+                        format!("{codec:?}"),
+                        e
+                    ))
                 })?;
 
                 if count == 0 || activates_ptr.is_null() {
-                    return Err(IscrcpyError::Decode(format!(
-                        "系统未找到可用的 {codec:?} Media Foundation 解码器"
+                    return Err(IscrcpyError::Decode(crate::t!(
+                        "系统未找到可用的 {} Media Foundation 解码器",
+                        format!("{codec:?}")
                     )));
                 }
 
@@ -141,7 +146,7 @@ mod win_mf {
                 CoTaskMemFree(Some(activates_ptr as *const _));
 
                 let mft = chosen.ok_or_else(|| {
-                    IscrcpyError::Decode(format!("激活 {codec:?} 解码器 MFT 失败"))
+                    IscrcpyError::Decode(crate::t!("激活 {} 解码器 MFT 失败", format!("{codec:?}")))
                 })?;
 
                 // Enable zero-buffer low-latency mode on BOTH MFT Attributes (required by CMSH264DecoderMFT)
@@ -157,7 +162,7 @@ mod win_mf {
 
                 // Configure input media type
                 let in_type: IMFMediaType = MFCreateMediaType()
-                    .map_err(|e| IscrcpyError::Decode(format!("创建输入 MediaType 失败: {e}")))?;
+                    .map_err(|e| IscrcpyError::Decode(crate::t!("创建输入 MediaType 失败: {}", e)))?;
                 in_type
                     .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
                     .map_err(|e| IscrcpyError::Decode(e.to_string()))?;
@@ -173,7 +178,11 @@ mod win_mf {
                 let _ = in_type.SetUINT64(&MF_MT_FRAME_SIZE, packed_size);
 
                 mft.SetInputType(0, &in_type, 0).map_err(|e| {
-                    IscrcpyError::Decode(format!("SetInputType({codec:?}) 失败: {e}"))
+                    IscrcpyError::Decode(crate::t!(
+                        "SetInputType({}) 失败: {}",
+                        format!("{codec:?}"),
+                        e
+                    ))
                 })?;
 
                 let mut dec = Self {
@@ -216,12 +225,12 @@ mod win_mf {
                 idx += 1;
             }
             let out_type = selected
-                .ok_or_else(|| IscrcpyError::Decode("解码器未提供 NV12 输出格式".into()))?;
+                .ok_or_else(|| IscrcpyError::Decode(crate::t!("解码器未提供 NV12 输出格式")))?;
 
             unsafe {
                 self.mft
                     .SetOutputType(0, &out_type, 0)
-                    .map_err(|e| IscrcpyError::Decode(format!("SetOutputType(NV12) 失败: {e}")))?;
+                    .map_err(|e| IscrcpyError::Decode(crate::t!("SetOutputType(NV12) 失败: {}", e)))?;
             }
 
             if let Ok(packed) = unsafe { out_type.GetUINT64(&MF_MT_FRAME_SIZE) } {
@@ -286,23 +295,26 @@ mod win_mf {
             self.stride = stride;
 
             let stream_info = unsafe { self.mft.GetOutputStreamInfo(0) }
-                .map_err(|e| IscrcpyError::Decode(format!("GetOutputStreamInfo 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Decode(crate::t!("GetOutputStreamInfo 失败: {}", e)))?;
             // MFT_OUTPUT_STREAM_PROVIDES_SAMPLES = 0x100, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES = 0x200
             self.mft_provides_samples = (stream_info.dwFlags & 0x300) != 0;
             let min_nv12 = self.stride * self.coded_height * 3 / 2;
             self.output_buf_size = stream_info.cbSize.max(min_nv12);
 
             log::info!(
-                "MediaFoundation {:?} 输出协商完成: coded={}x{}, display={}x{} (+{},{}), stride={}, buf={}",
-                self.codec,
-                self.coded_width,
-                self.coded_height,
-                self.crop_width,
-                self.crop_height,
-                self.crop_x,
-                self.crop_y,
-                self.stride,
-                self.output_buf_size
+                "{}",
+                crate::t!(
+                    "MediaFoundation {} 输出协商完成: coded={}x{}, display={}x{} (+{},{}), stride={}, buf={}",
+                    format!("{:?}", self.codec),
+                    self.coded_width,
+                    self.coded_height,
+                    self.crop_width,
+                    self.crop_height,
+                    self.crop_x,
+                    self.crop_y,
+                    self.stride,
+                    self.output_buf_size
+                )
             );
             Ok(())
         }
@@ -325,7 +337,10 @@ mod win_mf {
                     Ok(()) => {}
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                         log::info!(
-                            "MediaFoundation ProcessInput 返回 STREAM_CHANGE，重新协商输出格式"
+                            "{}",
+                            crate::t!(
+                                "MediaFoundation ProcessInput 返回 STREAM_CHANGE，重新协商输出格式"
+                            )
                         );
                         self.negotiate_output_type()?;
                         match self.mft.ProcessInput(0, &sample, 0) {
@@ -333,12 +348,13 @@ mod win_mf {
                             Err(e2) if e2.code() == MF_E_NOTACCEPTING => {
                                 self.drain_outputs(&mut frames, pts_us)?;
                                 self.mft.ProcessInput(0, &sample, 0).map_err(|e3| {
-                                    IscrcpyError::Decode(format!("ProcessInput 重试失败: {e3}"))
+                                    IscrcpyError::Decode(crate::t!("ProcessInput 重试失败: {}", e3))
                                 })?;
                             }
                             Err(e2) => {
-                                return Err(IscrcpyError::Decode(format!(
-                                    "STREAM_CHANGE 后 ProcessInput 失败: {e2}"
+                                return Err(IscrcpyError::Decode(crate::t!(
+                                    "STREAM_CHANGE 后 ProcessInput 失败: {}",
+                                    e2
                                 )));
                             }
                         }
@@ -346,11 +362,11 @@ mod win_mf {
                     Err(e) if e.code() == MF_E_NOTACCEPTING => {
                         self.drain_outputs(&mut frames, pts_us)?;
                         self.mft.ProcessInput(0, &sample, 0).map_err(|e2| {
-                            IscrcpyError::Decode(format!("ProcessInput 重试失败: {e2}"))
+                            IscrcpyError::Decode(crate::t!("ProcessInput 重试失败: {}", e2))
                         })?;
                     }
                     Err(e) => {
-                        return Err(IscrcpyError::Decode(format!("ProcessInput 失败: {e}")));
+                        return Err(IscrcpyError::Decode(crate::t!("ProcessInput 失败: {}", e)));
                     }
                 }
                 self.drain_outputs(&mut frames, pts_us)?;
@@ -360,9 +376,9 @@ mod win_mf {
 
         unsafe fn make_input_sample(data: &[u8], pts_us: u64) -> Result<IMFSample> {
             let sample = unsafe { MFCreateSample() }
-                .map_err(|e| IscrcpyError::Decode(format!("MFCreateSample 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Decode(crate::t!("MFCreateSample 失败: {}", e)))?;
             let buffer: IMFMediaBuffer = unsafe { MFCreateMemoryBuffer(data.len() as u32) }
-                .map_err(|e| IscrcpyError::Decode(format!("MFCreateMemoryBuffer 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Decode(crate::t!("MFCreateMemoryBuffer 失败: {}", e)))?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             unsafe {
                 buffer
@@ -385,9 +401,9 @@ mod win_mf {
 
         unsafe fn alloc_output_sample(&self) -> Result<IMFSample> {
             let sample = unsafe { MFCreateSample() }
-                .map_err(|e| IscrcpyError::Decode(format!("创建输出 Sample 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Decode(crate::t!("创建输出 Sample 失败: {}", e)))?;
             let buf = unsafe { MFCreateMemoryBuffer(self.output_buf_size) }
-                .map_err(|e| IscrcpyError::Decode(format!("创建输出 Buffer 失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Decode(crate::t!("创建输出 Buffer 失败: {}", e)))?;
             unsafe {
                 sample
                     .AddBuffer(&buf)
@@ -432,7 +448,10 @@ mod win_mf {
                     }
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                         log::info!(
-                            "MediaFoundation ProcessOutput 返回 STREAM_CHANGE，重新协商输出格式"
+                            "{}",
+                            crate::t!(
+                                "MediaFoundation ProcessOutput 返回 STREAM_CHANGE，重新协商输出格式"
+                            )
                         );
                         unsafe { self.negotiate_output_type()? };
                         continue;
@@ -441,7 +460,7 @@ mod win_mf {
                         break;
                     }
                     Err(e) => {
-                        return Err(IscrcpyError::Decode(format!("ProcessOutput 失败: {e}")));
+                        return Err(IscrcpyError::Decode(crate::t!("ProcessOutput 失败: {}", e)));
                     }
                 }
             }
@@ -454,7 +473,7 @@ mod win_mf {
             fallback_pts_us: u64,
         ) -> Result<Option<DecodedFrame>> {
             let buf = unsafe { sample.ConvertToContiguousBuffer() }.map_err(|e| {
-                IscrcpyError::Decode(format!("ConvertToContiguousBuffer 失败: {e}"))
+                IscrcpyError::Decode(crate::t!("ConvertToContiguousBuffer 失败: {}", e))
             })?;
             let mut ptr: *mut u8 = std::ptr::null_mut();
             let mut cur_len: u32 = 0;
@@ -565,7 +584,7 @@ impl VideoDecoder {
         {
             let _ = (codec, hint_size);
             Err(IscrcpyError::Unsupported(
-                "当前平台尚未配置内置硬解后端".into(),
+                crate::t!("当前平台尚未配置内置硬解后端"),
             ))
         }
     }

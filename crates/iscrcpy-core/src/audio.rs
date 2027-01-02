@@ -277,10 +277,10 @@ mod wasapi {
                 .spawn(move || {
                     let res = run_playback(thread_control, Arc::clone(&thread_stop), init_tx);
                     if let Err(e) = res {
-                        log::warn!("WASAPI 音频线程退出: {e}");
+                        log::warn!("{}", crate::t!("WASAPI 音频线程退出: {}", e));
                     }
                 })
-                .map_err(|e| format!("创建 WASAPI 线程失败: {e}"))?;
+                .map_err(|e| crate::t!("创建 WASAPI 线程失败: {}", e))?;
             match init_rx.recv_timeout(Duration::from_secs(3)) {
                 Ok(Ok(())) => Ok(Self {
                     control,
@@ -295,7 +295,7 @@ mod wasapi {
                 Err(_) => {
                     stop.store(true, Ordering::SeqCst);
                     let _ = thread.join();
-                    Err("WASAPI 初始化超时".into())
+                    Err(crate::t!("WASAPI 初始化超时"))
                 }
             }
         }
@@ -355,20 +355,20 @@ mod wasapi {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             // RPC_E_CHANGED_MODE is acceptable: COM is already initialized on this thread.
             if hr.is_err() && hr.0 != 0x8001_0106u32 as i32 {
-                return Err(format!("CoInitializeEx 失败: {hr:?}"));
+                return Err(crate::t!("CoInitializeEx 失败: {}", format!("{hr:?}")));
             }
             let guard = ComGuard;
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                    .map_err(|e| format!("创建音频设备枚举器失败: {e}"))?;
+                    .map_err(|e| crate::t!("创建音频设备枚举器失败: {}", e))?;
             let device = enumerator
                 .GetDefaultAudioEndpoint(eRender, eConsole)
-                .map_err(|e| format!("获取默认音频输出设备失败: {e}"))?;
+                .map_err(|e| crate::t!("获取默认音频输出设备失败: {}", e))?;
             let client: IAudioClient = device
                 .Activate(CLSCTX_ALL, None)
-                .map_err(|e| format!("激活 IAudioClient 失败: {e}"))?;
+                .map_err(|e| crate::t!("激活 IAudioClient 失败: {}", e))?;
             let event = CreateEventW(None, false, false, None)
-                .map_err(|e| format!("创建 WASAPI 事件失败: {e}"))?;
+                .map_err(|e| crate::t!("创建 WASAPI 事件失败: {}", e))?;
             let format = build_format();
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_NOPERSIST
@@ -384,16 +384,16 @@ mod wasapi {
                     &format,
                     None,
                 )
-                .map_err(|e| format!("初始化 WASAPI 共享模式失败: {e}"))?;
+                .map_err(|e| crate::t!("初始化 WASAPI 共享模式失败: {}", e))?;
             client
                 .SetEventHandle(event)
-                .map_err(|e| format!("SetEventHandle 失败: {e}"))?;
+                .map_err(|e| crate::t!("SetEventHandle 失败: {}", e))?;
             let render: IAudioRenderClient = client
                 .GetService()
-                .map_err(|e| format!("获取 IAudioRenderClient 失败: {e}"))?;
+                .map_err(|e| crate::t!("获取 IAudioRenderClient 失败: {}", e))?;
             let buffer_frames = client
                 .GetBufferSize()
-                .map_err(|e| format!("GetBufferSize 失败: {e}"))?;
+                .map_err(|e| crate::t!("GetBufferSize 失败: {}", e))?;
             Ok(WasapiStream {
                 client,
                 render,
@@ -423,7 +423,7 @@ mod wasapi {
             stream
                 .client
                 .Start()
-                .map_err(|e| format!("启动 WASAPI 失败: {e}"))?;
+                .map_err(|e| crate::t!("启动 WASAPI 失败: {}", e))?;
         }
         let bytes_per_frame = PCM_BLOCK_ALIGN as usize;
         let mut scratch = vec![0u8; stream.buffer_frames as usize * bytes_per_frame];
@@ -438,7 +438,10 @@ mod wasapi {
             let padding = match unsafe { stream.client.GetCurrentPadding() } {
                 Ok(p) => p,
                 Err(e) => {
-                    log::warn!("WASAPI GetCurrentPadding 失败（设备切换？）: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("WASAPI GetCurrentPadding 失败（设备切换？）: {}", e)
+                    );
                     break;
                 }
             };
@@ -460,7 +463,7 @@ mod wasapi {
             let data = match unsafe { stream.render.GetBuffer(frames_to_write) } {
                 Ok(ptr) => ptr,
                 Err(e) => {
-                    log::warn!("WASAPI GetBuffer 失败: {e}");
+                    log::warn!("{}", crate::t!("WASAPI GetBuffer 失败: {}", e));
                     break;
                 }
             };
@@ -474,7 +477,7 @@ mod wasapi {
                 }
             }
             if let Err(e) = unsafe { stream.render.ReleaseBuffer(frames_to_write, 0) } {
-                log::warn!("WASAPI ReleaseBuffer 失败: {e}");
+                log::warn!("{}", crate::t!("WASAPI ReleaseBuffer 失败: {}", e));
                 break;
             }
         }
@@ -498,7 +501,7 @@ pub struct AudioOutput {
 #[cfg(not(windows))]
 impl AudioOutput {
     pub fn start(_initial_mute: bool, _initial_volume: f32) -> Result<Self, String> {
-        Err("WASAPI 音频播放仅支持 Windows".into())
+        Err(crate::t!("WASAPI 音频播放仅支持 Windows"))
     }
 
     pub fn stop(&self) {}
@@ -585,7 +588,7 @@ mod tests {
                 output.stop();
             }
             Err(e) => {
-                eprintln!("跳过 WASAPI 实机测试（无默认音频端点）: {e}");
+                eprintln!("{}", crate::t!("跳过 WASAPI 实机测试（无默认音频端点）: {}", e));
             }
         }
     }

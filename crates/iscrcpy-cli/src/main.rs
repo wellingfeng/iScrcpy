@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use iscrcpy_core::config::AppConfig;
 use iscrcpy_core::control::CoreDeviceController;
 use iscrcpy_core::device::{DeviceInfo, connect_usb_tunnel, list_devices};
+use iscrcpy_core::i18n::{self, Lang};
 use iscrcpy_core::input_map::KeymapProfile;
 use iscrcpy_core::macro_tool::{MacroFile, replay_macro};
 use iscrcpy_core::usb::driver::{
@@ -28,21 +29,24 @@ use iscrcpy_core::{
     Session, SessionConfig, SessionResources, control::ControlCommand, control::ControlHandle,
     video::FrameMailbox,
 };
+use iscrcpy_core::t;
 use iscrcpy_render::{DeviceTab, TransferTarget, WindowConfig};
+
+mod i18n_en;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum VideoModeArg {
-    /// 自动选择最佳纯 USB 后端：iOS 27+ 走 CoreDevice，iOS 17-26 走 QuickTime 纯 USB（60 FPS，零 AirPlay）
+    /// auto: best pure-USB backend (CoreDevice on iOS 27+, QuickTime on iOS 17-26, 60 FPS, zero AirPlay)
     Auto,
-    /// QuickTime 纯 USB 投屏（0xFF/0x2A，Valeria=true，100% 画面一致、零 AirPlay、免装 iOS App）
+    /// quicktime: pure-USB mirroring (0xFF/0x2A, Valeria=true, 100% screen parity, zero AirPlay, no iOS app)
     Quicktime,
-    /// 原生 iOS 27.0+ CoreDevice DisplayStream（纯 USB HEVC RTP）
+    /// coredevice: native iOS 27.0+ CoreDevice DisplayStream (pure-USB HEVC RTP)
     Coredevice,
-    /// 可选局域网 AirPlay 镜像（仅手动指定时启用）
+    /// airplay: optional LAN AirPlay mirroring (opt-in only)
     Airplay,
-    /// 可选 ReplayKit 纯 USB 扩展流
+    /// usb-agent: optional ReplayKit pure-USB extension stream
     UsbAgent,
-    /// 纯 USB DVT 截屏兜底（~4 FPS）
+    /// screenshot: pure-USB DVT screenshot fallback (~4 FPS)
     Screenshot,
 }
 
@@ -69,6 +73,10 @@ struct Cli {
     /// 指定目标设备 UDID（默认自动选择首台 USB 连接的 iOS 设备）
     #[arg(short = 's', long, global = true)]
     udid: Option<String>,
+
+    /// 界面语言：auto(跟随系统) | zh | en
+    #[arg(long, default_value = "auto", global = true)]
+    lang: String,
 
     /// 视频后端：auto(默认纯USB) | quicktime(纯USB 60fps) | coredevice(iOS 27+) | airplay | usb-agent | screenshot
     #[arg(long, value_enum, default_value_t = VideoModeArg::Auto, global = true)]
@@ -326,7 +334,19 @@ fn main() {
     )
     .init();
 
-    let cli = Cli::parse();
+    // Resolve the UI language before parsing so that `--help` and every message below are
+    // localized. Priority: `--lang` flag > ISCRCPY_LANG / LANG env > OS UI language.
+    let lang = env_lang_flag()
+        .and_then(|v| i18n::parse_lang(&v))
+        .unwrap_or_else(i18n::detect_system_lang);
+    i18n::set_lang(lang);
+    i18n::register(i18n_en::CLI_EN);
+    // Let the elevated PowerShell driver scripts inherit the UI language.
+    // SAFETY: called once at startup before any other threads exist.
+    unsafe { std::env::set_var("ISCRCPY_LANG", lang.as_str()) };
+
+    let cmd = localize_cmd(Cli::command(), lang);
+    let cli = Cli::from_arg_matches(&cmd.get_matches()).expect("failed to parse CLI arguments");
 
     // Handle isolated USB configuration switch BEFORE spinning up Tokio runtime!
     if let Some(Commands::UsbSwitch {
@@ -381,6 +401,59 @@ fn main() {
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
+}
+
+/// Extract the raw `--lang <value>` / `--lang=<value>` flag from the process arguments.
+fn env_lang_flag() -> Option<String> {
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--lang" {
+            return it.next();
+        }
+        if let Some(v) = a.strip_prefix("--lang=") {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// Localize clap help texts (command about, arg help, subcommands) through the i18n table.
+/// `--help` output is emitted while parsing, so this must run before `get_matches()`.
+fn localize_cmd(mut cmd: clap::Command, lang: Lang) -> clap::Command {
+    if let Some(about) = cmd.get_about().map(|a| i18n::tr(&a.to_string())) {
+        cmd = cmd.about(about);
+    }
+    if let Some(about) = cmd.get_long_about().map(|a| i18n::tr(&a.to_string())) {
+        cmd = cmd.long_about(about);
+    }
+    let help_pairs: Vec<(String, String)> = cmd
+        .get_arguments()
+        .filter_map(|arg| {
+            arg.get_help()
+                .map(|h| (arg.get_id().as_str().to_string(), h.to_string()))
+        })
+        .collect();
+    for (id, h) in help_pairs {
+        cmd = cmd.mut_arg(id, |a| a.help(i18n::tr(&h)));
+    }
+    let long_pairs: Vec<(String, String)> = cmd
+        .get_arguments()
+        .filter_map(|arg| {
+            arg.get_long_help()
+                .map(|h| (arg.get_id().as_str().to_string(), h.to_string()))
+        })
+        .collect();
+    for (id, h) in long_pairs {
+        cmd = cmd.mut_arg(id, |a| a.long_help(i18n::tr(&h)));
+    }
+    let subs: Vec<String> = cmd
+        .get_subcommands()
+        .map(|s| s.get_name().to_string())
+        .collect();
+    for s in subs {
+        cmd = cmd.mut_subcommand(s, |c| localize_cmd(c, lang));
+    }
+    cmd
 }
 
 fn locate_script(name: &str) -> Option<PathBuf> {
@@ -495,12 +568,12 @@ fn ensure_quicktime_driver_ready(
         return handle_missing_driver(rt, cli, None, &st, gui_dialogs, prompts_ok);
     }
 
-    let msg = "未检测到通过 USB 连接的 iPhone / iPad，且当前系统尚未安装 QuickTime 纯 USB 滤镜驱动。\n\n\
+    let msg = t!("未检测到通过 USB 连接的 iPhone / iPad，且当前系统尚未安装 QuickTime 纯 USB 滤镜驱动。\n\n\
                请先使用数据线连接设备并解锁（如弹出「信任此电脑」请点击信任），然后重新启动 iscrcpy.exe，\
-               程序会自动检测并引导一键安装驱动。";
+               程序会自动检测并引导一键安装驱动。");
     eprintln!("⚠️ {msg}");
     if gui_dialogs {
-        show_warning_dialog("iScrcpy — 请先连接 iOS 设备", msg);
+        show_warning_dialog(&t!("iScrcpy — 请先连接 iOS 设备"), &msg);
     }
     Err(1)
 }
@@ -518,7 +591,7 @@ fn handle_missing_driver(
     } else {
         st.apple_parent_instance_id
             .as_deref()
-            .unwrap_or("已连接的 Apple USB 设备")
+            .unwrap_or(&t!("已连接的 Apple USB 设备"))
             .to_string()
     };
 
@@ -529,7 +602,7 @@ fn handle_missing_driver(
         .collect::<Vec<_>>()
         .join("\n");
 
-    eprintln!("⚠️ 检测到设备 [{device_desc}] 尚未就绪 QuickTime 纯 USB 滤镜驱动：");
+    eprintln!("⚠️ {}", t!("检测到设备 [{}] 尚未就绪 QuickTime 纯 USB 滤镜驱动：", device_desc));
     for r in &reasons {
         eprintln!("   - {r}");
     }
@@ -537,40 +610,36 @@ fn handle_missing_driver(
     let only_needs_reactivation = st.is_installed() && st.apple_parent_present && !st.filter_live_in_stack;
 
     let accepted = if cli.auto_install_driver {
-        println!("已启用 --auto-install-driver，正在自动启动管理员安装/激活...");
+        println!("{}", t!("已启用 --auto-install-driver，正在自动启动管理员安装/激活..."));
         true
     } else if !prompts_ok {
-        eprintln!("提示：请运行 `iscrcpy driver install` 完成驱动安装与激活（或去掉 --no-driver-prompt）。");
+        eprintln!("{}", t!("提示：请运行 `iscrcpy driver install` 完成驱动安装与激活（或去掉 --no-driver-prompt）。"));
         return Err(1);
     } else if gui_dialogs {
         let (title, prompt) = if only_needs_reactivation {
             (
-                "iScrcpy — 需要刷新激活纯 USB 投屏驱动",
-                format!(
-                    "检测到设备 [{device_desc}] 已写入 libusb-win32 逐设备滤镜，\
+                t!("iScrcpy — 需要刷新激活纯 USB 投屏驱动"),
+                t!("检测到设备 [{}] 已写入 libusb-win32 逐设备滤镜，\
                      但尚未载入当前 USB 实时驱动栈（通常因为 Apple 服务占用导致此前未完成刷新）。\n\n\
                      点击「是」将以管理员权限短暂暂停 Apple Mobile Device Service、刷新该 USB 节点使滤镜立即生效，\
                      随后自动恢复服务并直接继续启动投屏窗口（无需拔插、无需重新打开程序）。\n\n\
-                     是否立即激活并继续启动？"
-                ),
+                     是否立即激活并继续启动？", device_desc),
             )
         } else {
             (
-                "iScrcpy — 需要安装纯 USB 投屏驱动",
-                format!(
-                    "检测到当前设备尚未安装 QuickTime 纯 USB 滤镜驱动：\n\
-                     设备：{device_desc}\n\n\
-                     缺失项：\n{bullets}\n\n\
+                t!("iScrcpy — 需要安装纯 USB 投屏驱动"),
+                t!("检测到当前设备尚未安装 QuickTime 纯 USB 滤镜驱动：\n\
+                     设备：{}\n\n\
+                     缺失项：\n{}\n\n\
                      说明：安装程序仅向当前 Apple USB 设备挂载逐设备 libusb-win32 滤镜，\
                      不替换 Apple 官方驱动，可随时通过 `iscrcpy driver uninstall` 完整卸载。\n\
                      安装完成后将自动生效并直接继续启动纯 USB 60 FPS 投屏与反控窗口（无需退出重开）。\n\n\
-                     是否立即以管理员权限自动安装驱动并继续启动？"
-                ),
+                     是否立即以管理员权限自动安装驱动并继续启动？", device_desc, bullets),
             )
         };
-        prompt_yes_no_dialog(title, &prompt)
+        prompt_yes_no_dialog(&title, &prompt)
     } else if std::io::stdin().is_terminal() {
-        print!("是否立即以管理员权限自动安装/激活逐设备 USB 滤镜驱动并继续？[Y/n]: ");
+        print!("{}", t!("是否立即以管理员权限自动安装/激活逐设备 USB 滤镜驱动并继续？[Y/n]: "));
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         if std::io::stdin().read_line(&mut line).is_ok() {
@@ -582,20 +651,20 @@ fn handle_missing_driver(
             false
         }
     } else {
-        eprintln!("当前处于非交互终端，未自动弹窗。请运行 `iscrcpy driver install` 完成安装，或添加 `--auto-install-driver`。");
+        eprintln!("{}", t!("当前处于非交互终端，未自动弹窗。请运行 `iscrcpy driver install` 完成安装，或添加 `--auto-install-driver`。"));
         return Err(1);
     };
 
     if !accepted {
-        eprintln!("已取消自动安装。如需稍后手动安装，请运行：iscrcpy driver install");
+        eprintln!("{}", t!("已取消自动安装。如需稍后手动安装，请运行：iscrcpy driver install"));
         return Err(1);
     }
 
     let Some(script) = locate_script("install-usb-filter.ps1") else {
-        let err_msg = "未找到驱动安装脚本 scripts\\install-usb-filter.ps1，请确认 drivers 与 scripts 目录完整。";
+        let err_msg = t!("未找到驱动安装脚本 scripts\\install-usb-filter.ps1，请确认 drivers 与 scripts 目录完整。");
         eprintln!("❌ {err_msg}");
         if gui_dialogs {
-            show_error_dialog("iScrcpy — 缺少驱动安装脚本", err_msg);
+            show_error_dialog(&t!("iScrcpy — 缺少驱动安装脚本"), &err_msg);
         }
         return Err(1);
     };
@@ -624,15 +693,15 @@ fn handle_missing_driver(
     owned_args.push(log_path_str);
 
     let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
-    println!("正在请求管理员权限（UAC）安装逐设备 USB 滤镜驱动，请在系统弹窗中点击「是」...");
+    println!("{}", t!("正在请求管理员权限（UAC）安装逐设备 USB 滤镜驱动，请在系统弹窗中点击「是」..."));
 
     let outcome = match run_powershell_script(&script, &arg_refs, true) {
         Ok(o) => o,
         Err(e) => {
-            let msg = format!("启动驱动安装程序失败：{e}");
+            let msg = t!("启动驱动安装程序失败：{}", e);
             eprintln!("❌ {msg}");
             if gui_dialogs {
-                show_error_dialog("iScrcpy — 驱动安装失败", &msg);
+                show_error_dialog(&t!("iScrcpy — 驱动安装失败"), &msg);
             }
             return Err(1);
         }
@@ -641,11 +710,11 @@ fn handle_missing_driver(
     match outcome {
         ScriptExecOutcome::UserCancelled => {
             let _ = std::fs::remove_file(&log_path);
-            let msg = "已取消管理员权限（UAC）授权，纯 USB 滤镜驱动尚未安装。\n\n\
-                       下次启动 iscrcpy.exe 时可再次自动安装，或在命令行执行：iscrcpy driver install";
+            let msg = t!("已取消管理员权限（UAC）授权，纯 USB 滤镜驱动尚未安装。\n\n\
+                       下次启动 iscrcpy.exe 时可再次自动安装，或在命令行执行：iscrcpy driver install");
             eprintln!("⚠️ {msg}");
             if gui_dialogs {
-                show_warning_dialog("iScrcpy — 已取消驱动安装", msg);
+                show_warning_dialog(&t!("iScrcpy — 已取消驱动安装"), &msg);
             }
             return Err(1);
         }
@@ -653,19 +722,19 @@ fn handle_missing_driver(
             let tail = read_log_tail(&log_path, 12);
             let _ = std::fs::remove_file(&log_path);
             let msg = if tail.is_empty() {
-                format!("逐设备 USB 滤镜驱动安装失败（退出码 {code}）。请确认设备已通过 USB 连接并解锁后重试。")
+                t!("逐设备 USB 滤镜驱动安装失败（退出码 {}）。请确认设备已通过 USB 连接并解锁后重试。", code)
             } else {
-                format!("逐设备 USB 滤镜驱动安装失败（退出码 {code}）：\n\n{tail}")
+                t!("逐设备 USB 滤镜驱动安装失败（退出码 {}）：\n\n{}", code, tail)
             };
             eprintln!("❌ {msg}");
             if gui_dialogs {
-                show_error_dialog("iScrcpy — 驱动安装失败", &msg);
+                show_error_dialog(&t!("iScrcpy — 驱动安装失败"), &msg);
             }
             return Err(1);
         }
         ScriptExecOutcome::Success => {
             let _ = std::fs::remove_file(&log_path);
-            println!("✅ 驱动安装完成，正在等待 USB 设备重新枚举并验证滤镜生效...");
+            println!("{}", t!("✅ 驱动安装完成，正在等待 USB 设备重新枚举并验证滤镜生效..."));
         }
     }
 
@@ -729,17 +798,17 @@ fn handle_missing_driver(
                 std::thread::sleep(Duration::from_millis(400));
             }
         }
-        println!("✅ 纯 USB 60 FPS 滤镜驱动已实时生效，直接继续启动投屏与反控窗口...");
+        println!("{}", t!("✅ 纯 USB 60 FPS 滤镜驱动已实时生效，直接继续启动投屏与反控窗口..."));
         return Ok(());
     }
 
     if gui_dialogs {
         loop {
             let retry = prompt_yes_no_dialog(
-                "iScrcpy — 请重新插拔数据线以继续启动",
-                "逐设备 USB 滤镜驱动已写入，但其它程序占用了该 USB 接口导致未能自动完成节点重载。\n\n\
+                &t!("iScrcpy — 请重新插拔数据线以继续启动"),
+                &t!("逐设备 USB 滤镜驱动已写入，但其它程序占用了该 USB 接口导致未能自动完成节点重载。\n\n\
                  请拔下并重新插上 iPad / iPhone 数据线（保持设备亮屏解锁），插回后点击「是(Y)」直接继续启动；\n\
-                 点击「否(N)」取消启动。",
+                 点击「否(N)」取消启动。"),
             );
             if !retry {
                 return Err(1);
@@ -757,7 +826,7 @@ fn handle_missing_driver(
                 if probed {
                     let devs = rt.block_on(list_devices()).unwrap_or_default();
                     if !devs.is_empty() {
-                        println!("✅ 重新插拔后滤镜已生效，直接继续启动纯 USB 60 FPS 投屏...");
+                        println!("{}", t!("✅ 重新插拔后滤镜已生效，直接继续启动纯 USB 60 FPS 投屏..."));
                         return Ok(());
                     }
                 }
@@ -766,7 +835,7 @@ fn handle_missing_driver(
         }
     }
 
-    let msg = "驱动已写入注册表，但当前 USB 会话尚未完成滤镜加载。请重新拔插一次设备数据线后再次启动 iscrcpy.exe。";
+    let msg = t!("驱动已写入注册表，但当前 USB 会话尚未完成滤镜加载。请重新拔插一次设备数据线后再次启动 iscrcpy.exe。");
     eprintln!("⚠️ {msg}");
     Err(1)
 }
@@ -777,31 +846,34 @@ fn cmd_driver(udid: Option<&str>, action: &DriverAction) -> i32 {
             let st = inspect_filter_driver_status(udid);
             println!(
                 "libusb0.dll (System32)        : {}",
-                if st.libusb0_dll_present { "✅ 已安装" } else { "❌ 缺失" }
+                if st.libusb0_dll_present { t!("✅ 已安装") } else { t!("❌ 缺失") }
             );
             println!(
                 "libusb0.sys (System32\\drivers): {}",
-                if st.libusb0_sys_present { "✅ 已安装" } else { "❌ 缺失" }
+                if st.libusb0_sys_present { t!("✅ 已安装") } else { t!("❌ 缺失") }
             );
             println!(
-                "libusb0 内核服务 (Services)   : {}",
-                if st.libusb0_service_present { "✅ 已注册" } else { "❌ 缺失" }
-            );
+                "{}",
+                t!("libusb0 内核服务 (Services)   : {}",
+                if st.libusb0_service_present { t!("✅ 已注册") } else { t!("❌ 缺失") }
+                ));
             println!(
-                "Apple 复合父设备 InstanceId   : {} ({})",
+                "{}",
+                t!("Apple 复合父设备 InstanceId   : {} ({})",
                 st.apple_parent_instance_id
                     .as_deref()
-                    .unwrap_or("<未检测到>"),
-                if st.apple_parent_present { "在线" } else { "未连接/离线" }
-            );
+                    .unwrap_or(&t!("<未检测到>")),
+                if st.apple_parent_present { t!("在线") } else { t!("未连接/离线") }
+                ));
             println!(
-                "父设备驱动服务                : {}",
-                st.apple_parent_service.as_deref().unwrap_or("<未知>")
-            );
+                "{}",
+                t!("父设备驱动服务                : {}",
+                st.apple_parent_service.as_deref().unwrap_or(&t!("<未知>"))
+                ));
             println!(
                 "UpperFilters                  : {}",
                 if st.upper_filters.is_empty() {
-                    "<空>".into()
+                    t!("<空>")
                 } else {
                     st.upper_filters.join(", ")
                 }
@@ -809,35 +881,37 @@ fn cmd_driver(udid: Option<&str>, action: &DriverAction) -> i32 {
             println!(
                 "LowerFilters                  : {}",
                 if st.lower_filters.is_empty() {
-                    "<空>".into()
+                    t!("<空>")
                 } else {
                     st.lower_filters.join(", ")
                 }
             );
             println!(
-                "实时驱动栈 (Device_Stack)     : {} ({})",
+                "{}",
+                t!("实时驱动栈 (Device_Stack)     : {} ({})",
                 if st.device_stack.is_empty() {
-                    "<未在线/未获取>".into()
+                    t!("<未在线/未获取>")
                 } else {
                     st.device_stack.join(" -> ")
                 },
                 if st.filter_live_in_stack {
-                    "✅ libusb0 已载入"
+                    t!("✅ libusb0 已载入")
                 } else if st.apple_parent_present {
-                    "❌ libusb0 未载入（需刷新设备节点）"
+                    t!("❌ libusb0 未载入（需刷新设备节点）")
                 } else {
-                    "设备未在线"
+                    t!("设备未在线")
                 }
-            );
+                ));
             let ready = st.is_ready();
             println!(
-                "QuickTime 纯 USB 投屏状态     : {}",
+                "{}",
+                t!("QuickTime 纯 USB 投屏状态     : {}",
                 if ready {
-                    "✅ 就绪（免 AirPlay，60 FPS 纯 USB 投屏与反控可用）"
+                    t!("✅ 就绪（免 AirPlay，60 FPS 纯 USB 投屏与反控可用）")
                 } else {
-                    "⚠️ 未就绪（直接启动 iscrcpy.exe 可自动提示安装，或运行 `iscrcpy driver install`）"
+                    t!("⚠️ 未就绪（直接启动 iscrcpy.exe 可自动提示安装，或运行 `iscrcpy driver install`）")
                 }
-            );
+                ));
             if ready { 0 } else { 1 }
         }
         DriverAction::Install | DriverAction::Uninstall => {
@@ -847,7 +921,7 @@ fn cmd_driver(udid: Option<&str>, action: &DriverAction) -> i32 {
                 DriverAction::Status => unreachable!(),
             };
             let Some(script) = locate_script(script_name) else {
-                eprintln!("未找到脚本 scripts/{script_name}");
+                eprintln!("{}", t!("未找到脚本 scripts/{}", script_name));
                 return 1;
             };
             let log_path = std::env::temp_dir().join(format!(
@@ -874,7 +948,7 @@ fn cmd_driver(udid: Option<&str>, action: &DriverAction) -> i32 {
                 }
                 Ok(ScriptExecOutcome::UserCancelled) => {
                     let _ = std::fs::remove_file(&log_path);
-                    eprintln!("已取消管理员权限（UAC）授权。");
+                    eprintln!("{}", t!("已取消管理员权限（UAC）授权。"));
                     1223
                 }
                 Ok(ScriptExecOutcome::Failed(code)) => {
@@ -883,12 +957,12 @@ fn cmd_driver(udid: Option<&str>, action: &DriverAction) -> i32 {
                     if !tail.is_empty() {
                         eprintln!("{tail}");
                     }
-                    eprintln!("驱动操作脚本执行失败（退出码 {code}）");
+                    eprintln!("{}", t!("驱动操作脚本执行失败（退出码 {}）", code));
                     code
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&log_path);
-                    eprintln!("启动 PowerShell 脚本失败: {e}");
+                    eprintln!("{}", t!("启动 PowerShell 脚本失败: {}", e));
                     1
                 }
             }
@@ -902,7 +976,7 @@ async fn cmd_devices(json: bool) -> i32 {
             if json {
                 println!("{}", serde_json::to_string_pretty(&devs).unwrap_or_default());
             } else if devs.is_empty() {
-                println!("未检测到已连接的 iOS 设备。");
+                println!("{}", t!("未检测到已连接的 iOS 设备。"));
             } else {
                 for d in devs {
                     println!(
@@ -920,7 +994,7 @@ async fn cmd_devices(json: bool) -> i32 {
             0
         }
         Err(e) => {
-            eprintln!("错误: {e}");
+            eprintln!("{}", t!("错误: {}", e));
             1
         }
     }
@@ -938,42 +1012,47 @@ async fn cmd_info(udid: Option<&str>) -> i32 {
             let drv = inspect_filter_driver_status(Some(&tunnel.info.udid));
             let qt_ready = drv.is_ready();
 
-            println!("设备名称       : {} ({})", tunnel.info.name, tunnel.info.product_type);
+            println!("{}", t!("设备名称       : {} ({})", tunnel.info.name, tunnel.info.product_type));
             println!("UDID           : {}", tunnel.info.udid);
-            println!("系统版本       : iOS {} ({})", tunnel.info.product_version, tunnel.info.build_version);
+            println!("{}", t!("系统版本       : iOS {} ({})", tunnel.info.product_version, tunnel.info.build_version));
             println!(
-                "屏幕参数       : {}x{} (原生 {}x{}, {}Hz, 方向={})",
+                "{}",
+                t!("屏幕参数       : {}x{} (原生 {}x{}, {}Hz, 方向={})",
                 metrics.width,
                 metrics.height,
                 metrics.native_width,
                 metrics.native_height,
                 metrics.refresh_rate,
                 metrics.orientation
-            );
-            println!("USB HID 控制   : {}", if has_hid { "✅ 可用 (免App/免签名)" } else { "❌ 未就绪" });
-            println!("双向剪贴板     : {}", if has_pb { "✅ 可用" } else { "❌ 未就绪" });
-            println!("硬件旋转控制   : {}", if has_ori { "✅ 可用" } else { "❌ 未就绪" });
+                ));
+            println!("{}", t!("USB HID 控制   : {}", if has_hid { t!("✅ 可用 (免App/免签名)") } else { t!("❌ 未就绪") }));
+            println!("{}", t!("双向剪贴板     : {}", if has_pb { t!("✅ 可用") } else { t!("❌ 未就绪") }));
+            println!("{}", t!("硬件旋转控制   : {}", if has_ori { t!("✅ 可用") } else { t!("❌ 未就绪") }));
             println!(
+                "{}",
+                t!(
                 "QuickTime 滤镜 : {}",
                 if qt_ready {
-                    "✅ 已安装（纯 USB 60 FPS，零 AirPlay）"
+                    t!("✅ 已安装（纯 USB 60 FPS，零 AirPlay）")
                 } else {
-                    "⚠️ 未安装（运行 `iscrcpy driver install` 一次性开启纯 USB 60 FPS）"
+                    t!("⚠️ 未安装（运行 `iscrcpy driver install` 一次性开启纯 USB 60 FPS）")
                 }
-            );
+                ));
             println!(
+                "{}",
+                t!(
                 "默认视频通道   : {}",
                 if cd_display {
-                    "CoreDevice DisplayStream (纯 USB HEVC 60 FPS)"
+                    t!("CoreDevice DisplayStream (纯 USB HEVC 60 FPS)")
                 } else {
-                    "QuickTime 纯 USB (0xFF/0x2A, Valeria=true, 60 FPS, 零 AirPlay)"
+                    t!("QuickTime 纯 USB (0xFF/0x2A, Valeria=true, 60 FPS, 零 AirPlay)")
                 }
-            );
+                ));
             println!("备用 LAN IP    : {:?}", lan_ip);
             0
         }
         Err(e) => {
-            eprintln!("错误: {e}");
+            eprintln!("{}", t!("错误: {}", e));
             1
         }
     }
@@ -983,7 +1062,7 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
     let mut tunnel = match connect_usb_tunnel(udid, true).await {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("连接设备失败: {e}");
+            eprintln!("{}", t!("连接设备失败: {}", e));
             return 1;
         }
     };
@@ -992,14 +1071,14 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
         match capture_single_png(&mut tunnel).await {
             Ok(bytes) => {
                 if let Err(e) = std::fs::write(out, &bytes) {
-                    eprintln!("写入截图失败: {e}");
+                    eprintln!("{}", t!("写入截图失败: {}", e));
                     return 1;
                 }
-                println!("已保存截图 {} ({} 字节)", out.display(), bytes.len());
+                println!("{}", t!("已保存截图 {} ({} 字节)", out.display(), bytes.len()));
                 return 0;
             }
             Err(e) => {
-                eprintln!("截屏失败: {e}");
+                eprintln!("{}", t!("截屏失败: {}", e));
                 return 1;
             }
         }
@@ -1010,7 +1089,7 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
     let mut ctrl = match CoreDeviceController::connect(&mut tunnel, orient).await {
         Ok(c) => c.with_display_metrics(&metrics),
         Err(e) => {
-            eprintln!("连接 USB HID 控制器失败: {e}");
+            eprintln!("{}", t!("连接 USB HID 控制器失败: {}", e));
             return 1;
         }
     };
@@ -1049,7 +1128,7 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
             let data = match std::fs::read(path) {
                 Ok(d) => d,
                 Err(e) => {
-                    eprintln!("读取图片失败: {e}");
+                    eprintln!("{}", t!("读取图片失败: {}", e));
                     return 1;
                 }
             };
@@ -1065,11 +1144,11 @@ async fn cmd_control(udid: Option<&str>, action: &ControlAction) -> i32 {
     ctrl.shutdown().await;
     match res {
         Ok(()) => {
-            println!("控制指令执行成功");
+            println!("{}", t!("控制指令执行成功"));
             0
         }
         Err(e) => {
-            eprintln!("控制指令执行失败: {e}");
+            eprintln!("{}", t!("控制指令执行失败: {}", e));
             1
         }
     }
@@ -1099,22 +1178,23 @@ async fn cmd_bench(
         ..SessionConfig::default()
     };
 
-    println!("正在连接设备并启动纯 USB 实机基准测试...");
+    println!("{}", t!("正在连接设备并启动纯 USB 实机基准测试..."));
     let session = match Session::start(cfg).await {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("启动会话失败: {e}");
+            eprintln!("{}", t!("启动会话失败: {}", e));
             return 1;
         }
     };
 
     println!(
-        "设备: {} ({}, iOS {}) | 视频后端: {:?} | USB HID 控制: {}",
+        "{}",
+        t!("设备: {} ({}, iOS {}) | 视频后端: {} | USB HID 控制: {}",
         session.device.name,
         session.device.product_type,
         session.device.product_version,
-        session.selected_video,
-        if session.control.is_some() { "已连接" } else { "未启用" }
+        format!("{:?}", session.selected_video),
+        if session.control.is_some() { t!("已连接") } else { t!("未启用") })
     );
 
     let wait_start = Instant::now();
@@ -1126,7 +1206,7 @@ async fn cmd_bench(
         }
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
-                eprintln!("\n收到 Ctrl+C，正在优雅退出并恢复 USB 配置...");
+                eprintln!("\n{}", t!("收到 Ctrl+C，正在优雅退出并恢复 USB 配置..."));
                 session.stop().await;
                 return 130;
             }
@@ -1136,7 +1216,8 @@ async fn cmd_bench(
 
     if !got_first {
         eprintln!(
-            "等待首帧超时 ({wait_secs}s)。请确认设备已解锁亮屏；若尚未安装 USB 滤镜驱动，请运行 `iscrcpy driver install`。"
+            "{}",
+            t!("等待首帧超时 ({}s)。请确认设备已解锁亮屏；若尚未安装 USB 滤镜驱动，请运行 `iscrcpy driver install`。", wait_secs)
         );
         session.stop().await;
         return 2;
@@ -1146,18 +1227,19 @@ async fn cmd_bench(
         if let Some(frame) = session.mailbox.latest() {
             match frame.save_png(path) {
                 Ok(()) => println!(
-                    "已保存解码首帧 PNG: {} ({}x{}, {:?})",
+                    "{}",
+                    t!("已保存解码首帧 PNG: {} ({}x{}, {})",
                     path.display(),
                     frame.width,
                     frame.height,
-                    frame.format
+                    format!("{:?}", frame.format))
                 ),
-                Err(e) => eprintln!("保存首帧 PNG 失败: {e}"),
+                Err(e) => eprintln!("{}", t!("保存首帧 PNG 失败: {}", e)),
             }
         }
     }
 
-    println!("首帧已解码！开始 {duration_secs}s 连续 USB 触控滚动 + 帧率/解码压测...");
+    println!("{}", t!("首帧已解码！开始 {}s 连续 USB 触控滚动 + 帧率/解码压测...", duration_secs));
     let stats_start = session.mailbox.stats();
     let t0 = Instant::now();
     let mut step_idx = 0u32;
@@ -1181,17 +1263,17 @@ async fn cmd_bench(
     let avg_fps = d_dec as f64 / dt;
     let mbps = (d_bytes as f64 * 8.0) / (dt * 1_000_000.0);
 
-    println!("\n=== 实机验收结果 ===");
-    println!("视频后端    : {}", session.mailbox.backend_name());
-    println!("解码分辨率  : {}x{}", stats_end.width, stats_end.height);
-    println!("测试时长    : {:.2}s", dt);
-    println!("编码帧数    : {} ({:.1} FPS)", d_enc, d_enc as f64 / dt);
-    println!("硬解输出帧  : {} ({:.1} FPS)", d_dec, avg_fps);
-    println!("平均码率    : {:.2} Mbps", mbps);
-    println!("USB 控制测试: 发送 {} 次连续滑动", step_idx);
+    println!("\n{}", t!("=== 实机验收结果 ==="));
+    println!("{}", t!("视频后端    : {}", session.mailbox.backend_name()));
+    println!("{}", t!("解码分辨率  : {}x{}", stats_end.width, stats_end.height));
+    println!("{}", t!("测试时长    : {:.2}s", dt));
+    println!("{}", t!("编码帧数    : {} ({:.1} FPS)", d_enc, d_enc as f64 / dt));
+    println!("{}", t!("硬解输出帧  : {} ({:.1} FPS)", d_dec, avg_fps));
+    println!("{}", t!("平均码率    : {:.2} Mbps", mbps));
+    println!("{}", t!("USB 控制测试: 发送 {} 次连续滑动", step_idx));
     println!(
-        "25 FPS 达标 : {}",
-        if avg_fps >= 25.0 { "✅ PASS" } else { "⚠️ BELOW 25 FPS" }
+        "{}",
+        t!("25 FPS 达标 : {}", if avg_fps >= 25.0 { t!("✅ PASS") } else { t!("⚠️ BELOW 25 FPS") })
     );
 
     session.stop().await;
@@ -1202,7 +1284,7 @@ fn cmd_firewall_help() -> i32 {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "iscrcpy.exe".into());
-    println!("提示：默认 QuickTime 纯 USB 模式完全无需防火墙放行。仅在使用 `--video airplay` 时执行：");
+    println!("{}", t!("提示：默认 QuickTime 纯 USB 模式完全无需防火墙放行。仅在使用 `--video airplay` 时执行："));
     println!(
         "New-NetFirewallRule -DisplayName \"iScrcpy AirPlay\" -Direction Inbound -Action Allow -Program \"{exe}\" -Profile Any"
     );
@@ -1213,15 +1295,15 @@ async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
     match action {
         MacroAction::Info { file } => match MacroFile::load(file) {
             Ok(m) => {
-                println!("宏文件      : {}", file.display());
-                println!("版本        : {}", m.version);
-                println!("名称        : {}", m.name.as_deref().unwrap_or("<未命名>"));
-                println!("事件数      : {}", m.events.len());
-                println!("总时长(等待): {} ms", m.duration_ms());
+                println!("{}", t!("宏文件      : {}", file.display()));
+                println!("{}", t!("版本        : {}", m.version));
+                println!("{}", t!("名称        : {}", m.name.as_deref().unwrap_or(&t!("<未命名>"))));
+                println!("{}", t!("事件数      : {}", m.events.len()));
+                println!("{}", t!("总时长(等待): {} ms", m.duration_ms()));
                 0
             }
             Err(e) => {
-                eprintln!("读取宏失败: {e}");
+                eprintln!("{}", t!("读取宏失败: {}", e));
                 1
             }
         },
@@ -1233,14 +1315,14 @@ async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
             let m = match MacroFile::load(file) {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("读取宏失败: {e}");
+                    eprintln!("{}", t!("读取宏失败: {}", e));
                     return 1;
                 }
             };
             let mut tunnel = match connect_usb_tunnel(udid, true).await {
                 Ok(t) => t,
                 Err(e) => {
-                    eprintln!("连接设备失败: {e}");
+                    eprintln!("{}", t!("连接设备失败: {}", e));
                     return 1;
                 }
             };
@@ -1249,7 +1331,7 @@ async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
             let ctrl = match CoreDeviceController::connect(&mut tunnel, orient).await {
                 Ok(c) => c.with_display_metrics(&metrics),
                 Err(e) => {
-                    eprintln!("连接 USB HID 控制器失败: {e}");
+                    eprintln!("{}", t!("连接 USB HID 控制器失败: {}", e));
                     return 1;
                 }
             };
@@ -1261,15 +1343,16 @@ async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
                 stop_sig.store(true, Ordering::SeqCst);
             });
             println!(
-                "开始回放 {}（{} 事件，{}x 速度，循环 {} 次，Ctrl+C 停止）...",
+                "{}",
+                t!("开始回放 {}（{} 事件，{}x 速度，循环 {} 次，Ctrl+C 停止）...",
                 file.display(),
                 m.events.len(),
                 speed,
                 if *loops == 0 {
-                    "无限".to_string()
+                    t!("无限")
                 } else {
                     loops.to_string()
-                }
+                })
             );
             let res = replay_macro(&handle, &m, *speed, *loops, Some(stop)).await;
             sig.abort();
@@ -1277,11 +1360,11 @@ async fn cmd_macro(udid: Option<&str>, action: &MacroAction) -> i32 {
             let _ = tokio::time::timeout(Duration::from_secs(3), join).await;
             match res {
                 Ok(()) => {
-                    println!("宏回放完成");
+                    println!("{}", t!("宏回放完成"));
                     0
                 }
                 Err(e) => {
-                    eprintln!("宏回放失败: {e}");
+                    eprintln!("{}", t!("宏回放失败: {}", e));
                     1
                 }
             }
@@ -1295,11 +1378,11 @@ fn cmd_keymap(action: &KeymapAction) -> i32 {
             let profile = KeymapProfile::builtin_default();
             match profile.save(out) {
                 Ok(()) => {
-                    println!("已写入内置键位模板: {}", out.display());
+                    println!("{}", t!("已写入内置键位模板: {}", out.display()));
                     0
                 }
                 Err(e) => {
-                    eprintln!("写入键位模板失败: {e}");
+                    eprintln!("{}", t!("写入键位模板失败: {}", e));
                     1
                 }
             }
@@ -1319,24 +1402,24 @@ async fn cmd_install(udid: Option<&str>, path: &PathBuf) -> i32 {
             {
                 Some(d) => d.udid,
                 None => {
-                    eprintln!("未检测到 USB 连接的 iOS 设备");
+                    eprintln!("{}", t!("未检测到 USB 连接的 iOS 设备"));
                     return 1;
                 }
             },
             Err(e) => {
-                eprintln!("枚举设备失败: {e}");
+                eprintln!("{}", t!("枚举设备失败: {}", e));
                 return 1;
             }
         }
     };
-    println!("正在上传并安装 {} 到 {} ...", path.display(), target_udid);
+    println!("{}", t!("正在上传并安装 {} 到 {} ...", path.display(), target_udid));
     match iscrcpy_core::transfer::install_ipa(None, &target_udid, path).await {
         Ok(remote) => {
-            println!("IPA 安装成功（设备临时路径 {remote}）");
+            println!("{}", t!("IPA 安装成功（设备临时路径 {}）", remote));
             0
         }
         Err(e) => {
-            eprintln!("IPA 安装失败: {e}");
+            eprintln!("{}", t!("IPA 安装失败: {}", e));
             1
         }
     }
@@ -1352,7 +1435,7 @@ fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32)
     let mailbox = match FrameMailbox::new(None) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("创建帧邮箱失败: {e}");
+            eprintln!("{}", t!("创建帧邮箱失败: {}", e));
             return 1;
         }
     };
@@ -1415,7 +1498,7 @@ fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32)
     let frame_thread = match frame_thread {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("启动演示帧线程失败: {e}");
+            eprintln!("{}", t!("启动演示帧线程失败: {}", e));
             return 1;
         }
     };
@@ -1423,7 +1506,7 @@ fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32)
     let preview_w = w + 60;
     let preview_h = ((preview_w as f64 * h as f64 / w as f64).round() as u32) + 36;
     let win_cfg = WindowConfig {
-        title: "iScrcpy 内部 UI 测试（非真机）".into(),
+        title: t!("iScrcpy 内部 UI 测试（非真机）"),
         initial_width: preview_w,
         initial_height: preview_h,
         initial_x: None,
@@ -1443,8 +1526,8 @@ fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32)
         record_dir: PathBuf::from(cli.record_dir.clone().unwrap_or_else(|| "recordings".into())),
         last_macro_path: None,
         tabs: vec![DeviceTab {
-            title: "内部 UI 测试（非真机）".into(),
-            detail: "Synthetic NV12 · 合成测试画面，非 iPad 屏幕".into(),
+            title: t!("内部 UI 测试（非真机）"),
+            detail: t!("Synthetic NV12 · 合成测试画面，非 iPad 屏幕"),
             mailbox,
             control,
             recorder,
@@ -1462,7 +1545,7 @@ fn cmd_preview(rt: &tokio::runtime::Runtime, cli: &Cli, width: u32, height: u32)
     match res {
         Ok(_) => 0,
         Err(e) => {
-            eprintln!("预览窗口失败: {e}");
+            eprintln!("{}", t!("预览窗口失败: {}", e));
             1
         }
     }
@@ -1506,12 +1589,12 @@ async fn supervise_device(
                 if let Ok(mut b) = bridge.lock() {
                     *b = s.usbmux_addr;
                 }
-                log::info!("[{udid}] 会话已连接");
+                log::info!("[{udid}] {}", t!("会话已连接"));
                 backoff = 2;
                 s
             }
             Err(e) => {
-                log::warn!("[{udid}] 启动会话失败: {e}");
+                log::warn!("[{udid}] {}", t!("启动会话失败: {}", e));
                 if let Ok(mut g) = slot.lock() {
                     *g = None;
                 }
@@ -1536,7 +1619,7 @@ async fn supervise_device(
                 break;
             }
             if mailbox.take_reconnect_request() {
-                log::info!("[{udid}] 收到手动重连请求");
+                log::info!("[{udid}] {}", t!("收到手动重连请求"));
                 should_retry = true;
                 break;
             }
@@ -1547,7 +1630,7 @@ async fn supervise_device(
                 && !backend.contains("等待");
             if disconnected {
                 if reconnect {
-                    log::warn!("[{udid}] 检测到连接中断（{backend}），准备自动重连");
+                    log::warn!("[{udid}] {}", t!("检测到连接中断（{}），准备自动重连", backend));
                     should_retry = true;
                 }
                 break;
@@ -1675,9 +1758,10 @@ fn recover_stale_quicktime_for_discovery(udid: Option<&str>) -> bool {
     match probe_apple_device(hint) {
         Ok(id) if id.quicktime_active() => {
             eprintln!(
-                "检测到上次会话遗留的 QuickTime USB 配置 {}，正在先恢复正常 USB 枚举...",
+                "{}",
+                t!("检测到上次会话遗留的 QuickTime USB 配置 {}，正在先恢复正常 USB 枚举...",
                 id.active_configuration
-            );
+                ));
             iscrcpy_core::video::quicktime::restore_normal_usb_config(
                 &id.serial,
                 id.active_configuration,
@@ -1767,9 +1851,9 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
     let mut usb_devs = match list_usb_devices_resilient(rt, cli.udid.as_deref()) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("枚举设备失败: {e}");
+            eprintln!("{}", t!("枚举设备失败: {}", e));
             if prompts_enabled(cli) {
-                show_error_dialog("iScrcpy — 启动失败", &format!("枚举 USB 设备失败：\n\n{e}"));
+                show_error_dialog(&t!("iScrcpy — 启动失败"), &t!("枚举 USB 设备失败：\n\n{}", e));
             }
             return 1;
         }
@@ -1778,11 +1862,11 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         usb_devs.truncate(1);
     }
     if usb_devs.is_empty() {
-        eprintln!("未检测到 USB 连接的 iOS 设备，请确认数据线已连接并解锁设备。");
+        eprintln!("{}", t!("未检测到 USB 连接的 iOS 设备，请确认数据线已连接并解锁设备。"));
         if prompts_enabled(cli) {
             show_error_dialog(
-                "iScrcpy — 未检测到设备",
-                "未检测到通过 USB 连接的 iPhone / iPad。\n\n请连接数据线并解锁设备（如弹出「信任此电脑」请点击信任）后重试。",
+                &t!("iScrcpy — 未检测到设备"),
+                &t!("未检测到通过 USB 连接的 iPhone / iPad。\n\n请连接数据线并解锁设备（如弹出「信任此电脑」请点击信任）后重试。"),
             );
         }
         return 1;
@@ -1804,15 +1888,16 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         };
         if needs_filter && !inspect_filter_driver_status(Some(&dev.udid)).is_ready() {
             eprintln!(
-                "⚠️ 设备 [{}] 尚未安装/激活 QuickTime 纯 USB 滤镜驱动，已跳过该标签页；请运行 `iscrcpy -s {}` 单独启动并按提示安装驱动。",
+                "⚠️ {}",
+                t!("设备 [{}] 尚未安装/激活 QuickTime 纯 USB 滤镜驱动，已跳过该标签页；请运行 `iscrcpy -s {}` 单独启动并按提示安装驱动。",
                 dev.name, dev.udid
-            );
+                ));
             continue;
         }
         prepared_devs.push(dev);
     }
     if prepared_devs.is_empty() {
-        eprintln!("没有已就绪的 USB 设备可显示。");
+        eprintln!("{}", t!("没有已就绪的 USB 设备可显示。"));
         return 1;
     }
     let usb_devs = prepared_devs;
@@ -1826,7 +1911,7 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         Some(p) => match KeymapProfile::load(p) {
             Ok(profile) => profile,
             Err(e) => {
-                eprintln!("加载键位配置失败（{}）: {e}", p.display());
+                eprintln!("{}", t!("加载键位配置失败（{}）: {}", p.display(), e));
                 return 1;
             }
         },
@@ -1835,7 +1920,7 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
     let resolved_keymap = match keymap_profile.resolve() {
         Ok(k) => k,
         Err(e) => {
-            eprintln!("键位配置无效: {e}");
+            eprintln!("{}", t!("键位配置无效: {}", e));
             return 1;
         }
     };
@@ -1868,17 +1953,17 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         ) {
             Ok(r) => r,
             Err(e) => {
-                eprintln!("初始化会话资源失败: {e}");
+                eprintln!("{}", t!("初始化会话资源失败: {}", e));
                 return 1;
             }
         };
         if idx == 0 {
             if let Some(path) = &cli.record {
                 if let Err(e) = resources.recorder.start(path) {
-                    eprintln!("启动 MP4 录制失败: {e}");
+                    eprintln!("{}", t!("启动 MP4 录制失败: {}", e));
                     return 1;
                 }
-                println!("已开始 MP4 音画录制: {}", path.display());
+                println!("{}", t!("已开始 MP4 音画录制: {}", path.display()));
             }
         }
         let (handle, slot) = spawn_control_router(rt);
@@ -1929,7 +2014,7 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
                 {
                     Ok(r) => r,
                     Err(e) => {
-                        log::error!("[{udid}] 创建设备管理运行时失败: {e}");
+                        log::error!("[{udid}] {}", t!("创建设备管理运行时失败: {}", e));
                         return;
                     }
                 };
@@ -1947,16 +2032,17 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         match handle {
             Ok(h) => managers.push(h),
             Err(e) => {
-                eprintln!("启动设备管理线程失败: {e}");
+                eprintln!("{}", t!("启动设备管理线程失败: {}", e));
             }
         }
     }
 
     if usb_devs.len() > 1 {
         println!(
-            "已发现 {} 台 USB 设备，将在同一窗口以标签页显示（Ctrl+Tab / Ctrl+数字 切换）。",
+            "{}",
+            t!("已发现 {} 台 USB 设备，将在同一窗口以标签页显示（Ctrl+Tab / Ctrl+数字 切换）。",
             usb_devs.len()
-        );
+            ));
     }
 
     // Optional XInput gamepad mapping
@@ -1973,10 +2059,10 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         match iscrcpy_core::gamepad::start_gamepad(target, gp_cfg) {
             Ok(h) => {
                 gamepad_handle = Some(h);
-                println!("已启用 XInput 手柄映射（左摇杆移动 / 右摇杆视角 / A/B/X/Y 映射 / Start=Home / Back=多任务）");
+                println!("{}", t!("已启用 XInput 手柄映射（左摇杆移动 / 右摇杆视角 / A/B/X/Y 映射 / Start=Home / Back=多任务）"));
             }
             Err(e) => {
-                log::warn!("启用手柄映射失败: {e}");
+                log::warn!("{}", t!("启用手柄映射失败: {}", e));
             }
         }
     }
@@ -2010,7 +2096,7 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
         shutdown: Arc::clone(&shutdown),
     };
 
-    println!("窗口快捷键：Alt+H/S/C 主页/多任务/控制中心 · Alt+R 旋转 · Alt+P 截图入剪贴板 · Alt+E 录制 MP4 · Alt+F/F11 全屏 · Alt+G 1:1 · Alt+B 无边框 · Alt+V 静音 · Alt+↑/↓ 音量 · F7 宏录制 · F10 回放宏 · F8/F9 键位映射/叠加层 · Alt+Y 多机同步 · Ctrl+Alt+H 老板键");
+    println!("{}", t!("窗口快捷键：Alt+H/S/C 主页/多任务/控制中心 · Alt+R 旋转 · Alt+P 截图入剪贴板 · Alt+E 录制 MP4 · Alt+F/F11 全屏 · Alt+G 1:1 · Alt+B 无边框 · Alt+V 静音 · Alt+↑/↓ 音量 · F7 宏录制 · F10 回放宏 · F8/F9 键位映射/叠加层 · Alt+Y 多机同步 · Ctrl+Alt+H 老板键"));
 
     let exit_res = iscrcpy_render::run_window(win_cfg, rt.handle().clone());
     shutdown.store(true, Ordering::SeqCst);
@@ -2060,16 +2146,16 @@ fn cmd_run_gui(rt: &tokio::runtime::Runtime, cli: &Cli) -> i32 {
             }
             if !cli.no_config {
                 if let Err(e) = app_cfg.save() {
-                    log::warn!("保存配置失败: {e}");
+                    log::warn!("{}", t!("保存配置失败: {}", e));
                 }
             }
             if !all_stopped {
-                eprintln!("⚠️ 部分设备会话未在 20 秒内完成优雅退出，请检查设备 USB 配置。");
+                eprintln!("⚠️ {}", t!("部分设备会话未在 20 秒内完成优雅退出，请检查设备 USB 配置。"));
             }
             0
         }
         Err(e) => {
-            eprintln!("窗口渲染异常: {e}");
+            eprintln!("{}", t!("窗口渲染异常: {}", e));
             1
         }
     }

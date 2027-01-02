@@ -61,7 +61,10 @@ fn pick_available_tcp_port(preferred: u16) -> u16 {
         if let Ok(listener) = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)) {
             drop(listener);
             if port != preferred {
-                log::warn!("端口 {preferred} 已被占用，自动切换至空闲端口 {port}");
+                log::warn!(
+                    "{}",
+                    crate::t!("端口 {} 已被占用，自动切换至空闲端口 {}", preferred, port)
+                );
             }
             return port;
         }
@@ -202,15 +205,15 @@ mod win_bonjour {
         pub fn register(adv: &Advertisement, ip: Ipv4Addr, if_index: u32) -> Result<Self> {
             unsafe {
                 let module = LoadLibraryW(w!("dnssd.dll"))
-                    .map_err(|e| IscrcpyError::Video(format!("未加载 dnssd.dll: {e}")))?;
+                    .map_err(|e| IscrcpyError::Video(crate::t!("未加载 dnssd.dll: {}", e)))?;
 
                 let reg_ptr = GetProcAddress(module, s!("DNSServiceRegister"));
                 let dealloc_ptr = GetProcAddress(module, s!("DNSServiceRefDeallocate"));
                 let (Some(reg_fn), Some(dealloc_fn)) = (reg_ptr, dealloc_ptr) else {
                     let _ = FreeLibrary(module);
-                    return Err(IscrcpyError::Video(
-                        "dnssd.dll 缺少 DNSServiceRegister 符号".into(),
-                    ));
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "dnssd.dll 缺少 DNSServiceRegister 符号"
+                    )));
                 };
                 let register_fn: FnRegister = std::mem::transmute(reg_fn);
                 let dealloc: FnDeallocate = std::mem::transmute(dealloc_fn);
@@ -243,18 +246,24 @@ mod win_bonjour {
                             dealloc(r);
                         }
                         let _ = FreeLibrary(module);
-                        return Err(IscrcpyError::Video(format!(
-                            "DNSServiceRegister({regtype}) 返回错误码 {err}"
+                        return Err(IscrcpyError::Video(crate::t!(
+                            "DNSServiceRegister({}) 返回错误码 {}",
+                            regtype,
+                            err
                         )));
                     }
                     refs.push(sd_ref);
                 }
 
                 log::info!(
-                    "已通过 Windows 原生 Bonjour (if={if_index}) 广播 AirPlay 服务 '{}' -> {}:{}",
-                    adv.airplay_name,
-                    ip,
-                    adv.port
+                    "{}",
+                    crate::t!(
+                        "已通过 Windows 原生 Bonjour (if={}) 广播 AirPlay 服务 '{}' -> {}:{}",
+                        if_index,
+                        adv.airplay_name,
+                        ip,
+                        adv.port
+                    )
                 );
                 Ok(Self {
                     module,
@@ -287,7 +296,7 @@ struct LanAdvertiser {
 impl LanAdvertiser {
     fn register(adv: &Advertisement, ip: Ipv4Addr) -> Result<Self> {
         let daemon = ServiceDaemon::new()
-            .map_err(|e| IscrcpyError::Video(format!("启动 mDNS 广播服务失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Video(crate::t!("启动 mDNS 广播服务失败: {}", e)))?;
         let _ = daemon.disable_interface(mdns_sd::IfKind::All);
         let _ = daemon.enable_interface(mdns_sd::IfKind::Addr(IpAddr::V4(ip)));
         let clean_host: String = adv
@@ -305,19 +314,22 @@ impl LanAdvertiser {
             ("_airplay._tcp.local.", &adv.airplay_name, &adv.airplay_txt),
         ] {
             let info = ServiceInfo::new(stype, name, &host, &ip_str, adv.port, txt.clone())
-                .map_err(|e| IscrcpyError::Video(format!("构建 mDNS 记录失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Video(crate::t!("构建 mDNS 记录失败: {}", e)))?;
             let full = info.get_fullname().to_owned();
             daemon
                 .register(info)
-                .map_err(|e| IscrcpyError::Video(format!("注册 mDNS 记录失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Video(crate::t!("注册 mDNS 记录失败: {}", e)))?;
             fullnames.push(full);
         }
 
         log::info!(
-            "已精准广播 AirPlay 服务 '{}' -> {}:{}",
-            adv.airplay_name,
-            ip,
-            adv.port
+            "{}",
+            crate::t!(
+                "已精准广播 AirPlay 服务 '{}' -> {}:{}",
+                adv.airplay_name,
+                ip,
+                adv.port
+            )
         );
         Ok(Self { daemon, fullnames })
     }
@@ -392,7 +404,7 @@ impl VideoStream for DecodingVideoStream {
     }
 
     fn close(&self) -> std::result::Result<(), RenderError> {
-        log::info!("AirPlay 视频流会话关闭");
+        log::info!("{}", crate::t!("AirPlay 视频流会话关闭"));
         Ok(())
     }
 }
@@ -418,9 +430,13 @@ impl Renderer for AirPlayMailboxRenderer {
             _ => VideoCodec::H264,
         };
         log::info!(
-            "AirPlay 客户端已连接视频流: codec={codec:?}, hint={:?}x{:?}",
-            config.width,
-            config.height
+            "{}",
+            crate::t!(
+                "AirPlay 客户端已连接视频流: codec={}, hint={}x{}",
+                format!("{codec:?}"),
+                format!("{:?}", config.width),
+                format!("{:?}", config.height)
+            )
         );
         self.mailbox
             .set_backend_name(format!("AirPlay ({codec:?})"));
@@ -506,7 +522,10 @@ pub async fn run_airplay_receiver(
                 match LanAdvertiser::register(&adv, ip) {
                     Ok(a) => Some(ActiveAdvertiser::MdnsSd(a)),
                     Err(e) => {
-                        log::warn!("精准 LAN mDNS 广播失败（回退默认全网卡广播）: {e}");
+                        log::warn!(
+                            "{}",
+                            crate::t!("精准 LAN mDNS 广播失败（回退默认全网卡广播）: {}", e)
+                        );
                         cfg.advertise = true;
                         None
                     }
@@ -533,7 +552,7 @@ pub async fn run_airplay_receiver(
 
     if let Err(e) = rust_airplay::serve(cfg, shutdown_fut).await {
         mailbox.set_backend_name(format!("AirPlay 异常: {e}"));
-        return Err(IscrcpyError::Video(format!("AirPlay 接收服务退出: {e}")));
+        return Err(IscrcpyError::Video(crate::t!("AirPlay 接收服务退出: {}", e)));
     }
     Ok(())
 }

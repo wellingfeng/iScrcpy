@@ -27,6 +27,7 @@ pub mod device;
 pub mod error;
 pub mod ffi;
 pub mod gamepad;
+pub mod i18n;
 pub mod input_map;
 pub mod keymap;
 pub mod macro_tool;
@@ -146,7 +147,10 @@ impl SessionResources {
             match AudioOutput::start(muted, volume) {
                 Ok(out) => Some(Arc::new(out)),
                 Err(e) => {
-                    log::warn!("WASAPI 音频输出不可用，将保留 iOS 设备扬声器发声: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("WASAPI 音频输出不可用，将保留 iOS 设备扬声器发声: {}", e)
+                    );
                     None
                 }
             }
@@ -228,7 +232,11 @@ impl Session {
 
                     if let Some((ser, qt_cfg)) = stale_qt {
                         log::info!(
-                            "检测到上次会话遗留的 QuickTime USB 配置 {qt_cfg}，正在恢复正常配置后重连..."
+                            "{}",
+                            crate::t!(
+                                "检测到上次会话遗留的 QuickTime USB 配置 {}，正在恢复正常配置后重连...",
+                                qt_cfg
+                            )
                         );
                         tokio::task::spawn_blocking(move || {
                             restore_normal_usb_config(&ser, qt_cfg);
@@ -238,7 +246,10 @@ impl Session {
                         tokio::time::sleep(Duration::from_millis(1200)).await;
                         connect_usb_tunnel(cfg.udid.as_deref(), cfg.auto_mount_ddi).await?
                     } else {
-                        log::info!("首次连接 USB 隧道未就绪，等待 1.5 秒后自动重试一次...");
+                        log::info!(
+                            "{}",
+                            crate::t!("首次连接 USB 隧道未就绪，等待 1.5 秒后自动重试一次...")
+                        );
                         tokio::time::sleep(Duration::from_millis(1500)).await;
                         connect_usb_tunnel(cfg.udid.as_deref(), cfg.auto_mount_ddi)
                             .await
@@ -287,7 +298,7 @@ impl Session {
                 tokio::task::spawn_blocking(move || activate_and_open_quicktime(&target_udid))
                     .await
                     .map_err(|e| {
-                        crate::error::IscrcpyError::Video(format!("激活 QuickTime 任务异常: {e}"))
+                        crate::error::IscrcpyError::Video(crate::t!("激活 QuickTime 任务异常: {}", e))
                     })??;
 
             let qt_serial = activated.serial.clone();
@@ -323,8 +334,8 @@ impl Session {
             };
             let video_task = Some(tokio::spawn(async move {
                 match run_quicktime_stream(activated, qt_opts, mb_qt, stop_qt, qt_sink).await {
-                    Ok(()) => log::info!("QuickTime 纯 USB 视频流已结束"),
-                    Err(e) => log::error!("QuickTime 纯 USB 视频流退出: {e}"),
+                    Ok(()) => log::info!("{}", crate::t!("QuickTime 纯 USB 视频流已结束")),
+                    Err(e) => log::error!("{}", crate::t!("QuickTime 纯 USB 视频流退出: {}", e)),
                 }
                 mb_qt_status.set_backend_name("QuickTime USB 已断开");
             }));
@@ -359,7 +370,12 @@ impl Session {
                                 }
                                 Ok(Err(e)) => {
                                     log::warn!(
-                                        "通过内嵌 USBMux 共存桥连接 CoreDevice 失败 (第 {attempt}/3 次): {e}"
+                                        "{}",
+                                        crate::t!(
+                                            "通过内嵌 USBMux 共存桥连接 CoreDevice 失败 (第 {}/3 次): {}",
+                                            attempt,
+                                            e
+                                        )
                                     );
                                     if attempt < 3 {
                                         tokio::time::sleep(Duration::from_millis(450)).await;
@@ -367,7 +383,11 @@ impl Session {
                                 }
                                 Err(_) => {
                                     log::warn!(
-                                        "通过内嵌 USBMux 共存桥连接 CoreDevice 超时 (第 {attempt}/3 次)"
+                                        "{}",
+                                        crate::t!(
+                                            "通过内嵌 USBMux 共存桥连接 CoreDevice 超时 (第 {}/3 次)",
+                                            attempt
+                                        )
                                     );
                                     if attempt < 3 {
                                         tokio::time::sleep(Duration::from_millis(450)).await;
@@ -384,19 +404,28 @@ impl Session {
                         }
                     }
                     Err(e) => {
-                        log::warn!("启动内嵌 0xFE USBMux 共存桥失败，尝试回退系统 usbmuxd: {e}");
+                        log::warn!(
+                            "{}",
+                            crate::t!("启动内嵌 0xFE USBMux 共存桥失败，尝试回退系统 usbmuxd: {}", e)
+                        );
                     }
                 }
 
                 if ctl_tunnel_res.is_none() && has_usb_device_on_system_usbmuxd(&device.udid).await
                 {
                     log::info!(
-                        "回退尝试在 QuickTime 隐藏配置下直连系统 usbmuxd 进行 USB HID 反控..."
+                        "{}",
+                        crate::t!(
+                            "回退尝试在 QuickTime 隐藏配置下直连系统 usbmuxd 进行 USB HID 反控..."
+                        )
                     );
                     match connect_usb_tunnel(Some(&device.udid), false).await {
                         Ok(t) => ctl_tunnel_res = Some(t),
                         Err(e) => {
-                            log::warn!("回退直连系统 usbmuxd 失败（将仅视频模式继续）: {e}");
+                            log::warn!(
+                                "{}",
+                                crate::t!("回退直连系统 usbmuxd 失败（将仅视频模式继续）: {}", e)
+                            );
                         }
                     }
                 }
@@ -420,7 +449,12 @@ impl Session {
                             }
                             Err(e) => {
                                 log::warn!(
-                                    "QuickTime 模式下连接 USB HID 控制器失败 (第 {attempt}/2 次): {e}"
+                                    "{}",
+                                    crate::t!(
+                                        "QuickTime 模式下连接 USB HID 控制器失败 (第 {}/2 次): {}",
+                                        attempt,
+                                        e
+                                    )
                                 );
                                 if attempt < 2 {
                                     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -477,7 +511,13 @@ impl Session {
                                         let no = DeviceOrientation::from_wire(&m.orientation);
                                         if no != last_orient {
                                             last_orient = no;
-                                            log::info!("设备方向变化: {no:?}");
+                                            log::info!(
+                                                "{}",
+                                                crate::t!(
+                                                    "设备方向变化: {}",
+                                                    format!("{no:?}")
+                                                )
+                                            );
                                             let _ = orient_ctrl.set_orientation(no);
                                         }
                                         let after_st = orient_mb.stats();
@@ -494,8 +534,12 @@ impl Session {
                                     }
                                     Ok(Err(e)) => {
                                         log::warn!(
-                                            "查询设备方向失败，{} 秒后重试: {e}",
-                                            retry_delay.as_secs()
+                                            "{}",
+                                            crate::t!(
+                                                "查询设备方向失败，{} 秒后重试: {}",
+                                                retry_delay.as_secs(),
+                                                e
+                                            )
                                         );
                                         retry_at = Some(std::time::Instant::now() + retry_delay);
                                         retry_delay =
@@ -503,8 +547,11 @@ impl Session {
                                     }
                                     Err(_) => {
                                         log::warn!(
-                                            "查询设备方向超时，{} 秒后重试",
-                                            retry_delay.as_secs()
+                                            "{}",
+                                            crate::t!(
+                                                "查询设备方向超时，{} 秒后重试",
+                                                retry_delay.as_secs()
+                                            )
                                         );
                                         retry_at = Some(std::time::Instant::now() + retry_delay);
                                         retry_delay =
@@ -552,7 +599,10 @@ impl Session {
                     (Some(handle), Some(join))
                 }
                 Err(e) => {
-                    log::warn!("USB HID 控制初始化失败（将以降级只读模式继续）: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("USB HID 控制初始化失败（将以降级只读模式继续）: {}", e)
+                    );
                     (None, None)
                 }
             }
@@ -568,7 +618,7 @@ impl Session {
                     video::coredevice::run_coredevice_display_stream(tunnel, mb_clone, stop_rx)
                         .await
                 {
-                    log::error!("CoreDevice DisplayStream 退出: {e}");
+                    log::error!("{}", crate::t!("CoreDevice DisplayStream 退出: {}", e));
                 }
             })),
             VideoBackendKind::AirPlay => {
@@ -669,7 +719,7 @@ impl Session {
                     if let Err(e) =
                         video::airplay::run_airplay_receiver(opts, mb_clone, stop_rx).await
                     {
-                        log::error!("AirPlay 接收器退出: {e}");
+                        log::error!("{}", crate::t!("AirPlay 接收器退出: {}", e));
                     }
                     supervisor.abort();
                 }))
@@ -683,7 +733,7 @@ impl Session {
                         video::usb_agent::run_usb_agent_stream(device_id, port, mb_clone, stop_rx)
                             .await
                     {
-                        log::error!("ReplayKit USB 视频流退出: {e}");
+                        log::error!("{}", crate::t!("ReplayKit USB 视频流退出: {}", e));
                     }
                 }))
             }
@@ -692,7 +742,7 @@ impl Session {
                     if let Err(e) =
                         video::screenshot::run_screenshot_stream(tunnel, mb_clone, stop_rx).await
                     {
-                        log::error!("DVT 截屏回退流退出: {e}");
+                        log::error!("{}", crate::t!("DVT 截屏回退流退出: {}", e));
                     }
                 }))
             }
@@ -742,7 +792,7 @@ impl Session {
         }
         if self.recorder.is_recording() {
             if let Err(e) = self.recorder.stop() {
-                log::warn!("退出时结束 MP4 录制失败: {e}");
+                log::warn!("{}", crate::t!("退出时结束 MP4 录制失败: {}", e));
             }
         }
 

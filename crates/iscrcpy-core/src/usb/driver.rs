@@ -96,7 +96,9 @@ pub fn run_powershell_script(
         cmd.args(extra_args);
         let status = cmd
             .status()
-            .map_err(|e| IscrcpyError::Io(std::io::Error::other(format!("启动 PowerShell 脚本失败: {e}"))))?;
+            .map_err(|e| {
+                IscrcpyError::Io(std::io::Error::other(crate::t!("启动 PowerShell 脚本失败: {}", e)))
+            })?;
         return Ok(match status.code() {
             Some(0) => ScriptExecOutcome::Success,
             Some(1223) => ScriptExecOutcome::UserCancelled,
@@ -136,15 +138,16 @@ pub fn run_powershell_script(
             if err.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
                 return Ok(ScriptExecOutcome::UserCancelled);
             }
-            return Err(IscrcpyError::Io(std::io::Error::other(format!(
-                "请求管理员权限（UAC）失败: {err}"
+            return Err(IscrcpyError::Io(std::io::Error::other(crate::t!(
+                "请求管理员权限（UAC）失败: {}",
+                err
             ))));
         }
 
         if sei.hProcess.is_invalid() {
-            return Err(IscrcpyError::Io(std::io::Error::other(
-                "管理员安装进程未返回有效句柄",
-            )));
+            return Err(IscrcpyError::Io(std::io::Error::other(crate::t!(
+                "管理员安装进程未返回有效句柄"
+            ))));
         }
 
         let mut exit_code: u32 = 1;
@@ -163,7 +166,9 @@ pub fn run_powershell_script(
 
     #[cfg(not(windows))]
     {
-        Err(IscrcpyError::Unsupported("Windows UAC 提权仅支持在 Windows 平台执行".into()))
+        Err(IscrcpyError::Unsupported(crate::t!(
+            "Windows UAC 提权仅支持在 Windows 平台执行"
+        )))
     }
 }
 

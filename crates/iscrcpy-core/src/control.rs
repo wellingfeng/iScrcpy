@@ -212,7 +212,7 @@ impl ControlHandle {
     pub fn send(&self, cmd: ControlCommand) -> Result<()> {
         self.tx
             .send(cmd)
-            .map_err(|_| IscrcpyError::Control("控制通道已关闭".into()))
+            .map_err(|_| IscrcpyError::Control(crate::t!("控制通道已关闭")))
     }
 
     pub fn touch_down(&self, id: u8, x: f32, y: f32) -> Result<()> {
@@ -296,7 +296,7 @@ impl ControlHandle {
             reply: std::sync::Arc::new(tokio::sync::Mutex::new(Some(tx))),
         })?;
         rx.await
-            .map_err(|_| IscrcpyError::Control("读取剪贴板超时或通道中断".into()))?
+            .map_err(|_| IscrcpyError::Control(crate::t!("读取剪贴板超时或通道中断")))?
     }
 
     pub fn home(&self) -> Result<()> {
@@ -480,9 +480,9 @@ impl CoreDeviceController {
         initial_orientation: DeviceOrientation,
     ) -> Result<Self> {
         if !tunnel.has_service("com.apple.coredevice.hid.universalhidservice") {
-            return Err(IscrcpyError::DdiUnavailable(
-                "设备未暴露 com.apple.coredevice.hid.universalhidservice，请确认已开启开发者模式并挂载 Personalized DDI".into(),
-            ));
+            return Err(IscrcpyError::DdiUnavailable(crate::t!(
+                "设备未暴露 com.apple.coredevice.hid.universalhidservice，请确认已开启开发者模式并挂载 Personalized DDI"
+            )));
         }
 
         let mut uhid = tokio::time::timeout(
@@ -490,8 +490,8 @@ impl CoreDeviceController {
             UniversalHidServiceClient::connect_rsd(&mut tunnel.adapter, &mut tunnel.handshake),
         )
         .await
-        .map_err(|_| IscrcpyError::Control("连接 UniversalHid 超时".into()))?
-        .map_err(|e| IscrcpyError::Control(format!("连接 UniversalHid 失败: {e}")))?;
+        .map_err(|_| IscrcpyError::Control(crate::t!("连接 UniversalHid 超时")))?
+        .map_err(|e| IscrcpyError::Control(crate::t!("连接 UniversalHid 失败: {}", e)))?;
 
         let indigo = if tunnel.has_service("com.apple.coredevice.hid.indigo") {
             match tokio::time::timeout(
@@ -501,15 +501,24 @@ impl CoreDeviceController {
             .await
             {
                 Ok(Ok(client)) => {
-                    log::info!("已连接原生边缘手势通道 (IndigoDigitizerEvent)");
+                    log::info!(
+                        "{}",
+                        crate::t!("已连接原生边缘手势通道 (IndigoDigitizerEvent)")
+                    );
                     Some(client)
                 }
                 Ok(Err(e)) => {
-                    log::warn!("连接 Indigo 边缘手势通道失败（将回退普通触控）: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("连接 Indigo 边缘手势通道失败（将回退普通触控）: {}", e)
+                    );
                     None
                 }
                 Err(_) => {
-                    log::warn!("连接 Indigo 边缘手势通道超时（将回退普通触控）");
+                    log::warn!(
+                        "{}",
+                        crate::t!("连接 Indigo 边缘手势通道超时（将回退普通触控）")
+                    );
                     None
                 }
             }
@@ -520,15 +529,18 @@ impl CoreDeviceController {
         let keyboard =
             match tokio::time::timeout(Duration::from_secs(5), uhid.create_main_keyboard()).await {
                 Ok(Ok(kb)) => {
-                    log::info!("已挂载虚拟 USB 硬件键盘 (mainKeyboard)");
+                    log::info!("{}", crate::t!("已挂载虚拟 USB 硬件键盘 (mainKeyboard)"));
                     Some(kb)
                 }
                 Ok(Err(e)) => {
-                    log::warn!("创建 mainKeyboard 失败（触控仍可用）: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("创建 mainKeyboard 失败（触控仍可用）: {}", e)
+                    );
                     None
                 }
                 Err(_) => {
-                    log::warn!("创建 mainKeyboard 超时（触控仍可用）");
+                    log::warn!("{}", crate::t!("创建 mainKeyboard 超时（触控仍可用）"));
                     None
                 }
             };
@@ -549,15 +561,21 @@ impl CoreDeviceController {
             .await
             {
                 Ok(Ok(client)) => {
-                    log::info!("已连接硬件方向控制服务 (devicecontrol)");
+                    log::info!("{}", crate::t!("已连接硬件方向控制服务 (devicecontrol)"));
                     orientation_svc = Some(client);
                     break;
                 }
                 Ok(Err(e)) => {
-                    log::warn!("连接硬件方向控制服务失败 (第 {attempt}/2 次): {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("连接硬件方向控制服务失败 (第 {}/2 次): {}", attempt, e)
+                    );
                 }
                 Err(_) => {
-                    log::warn!("连接硬件方向控制服务超时 (第 {attempt}/2 次)");
+                    log::warn!(
+                        "{}",
+                        crate::t!("连接硬件方向控制服务超时 (第 {}/2 次)", attempt)
+                    );
                 }
             }
             if attempt < 2 {
@@ -648,7 +666,7 @@ impl CoreDeviceController {
                             }
                             other => {
                                 if let Err(e) = self.execute(current).await {
-                                    log::warn!("控制指令执行失败: {e}");
+                                    log::warn!("{}", crate::t!("控制指令执行失败: {}", e));
                                 }
                                 current = other;
                                 break;
@@ -657,7 +675,7 @@ impl CoreDeviceController {
                     }
                 }
                 if let Err(e) = self.execute(current).await {
-                    log::warn!("控制指令执行失败: {e}");
+                    log::warn!("{}", crate::t!("控制指令执行失败: {}", e));
                 }
             }
             self.shutdown().await;
@@ -919,7 +937,7 @@ impl CoreDeviceController {
                         .map(|snap| snap.text().unwrap_or_default())
                         .map_err(IscrcpyError::from)
                 } else {
-                    Err(IscrcpyError::Unsupported("Pasteboard 服务不可用".into()))
+                    Err(IscrcpyError::Unsupported(crate::t!("Pasteboard 服务不可用")))
                 };
                 if let Some(tx) = reply.lock().await.take() {
                     let _ = tx.send(res);
@@ -940,7 +958,10 @@ impl CoreDeviceController {
                         .await
                     {
                         Ok(()) => return Ok(()),
-                        Err(e) => log::warn!("Indigo 底部上滑回主屏失败，尝试回退方案: {e}"),
+                        Err(e) => log::warn!(
+                            "{}",
+                            crate::t!("Indigo 底部上滑回主屏失败，尝试回退方案: {}", e)
+                        ),
                     }
                 }
                 if self.keyboard.is_some()
@@ -970,7 +991,10 @@ impl CoreDeviceController {
                         .await
                     {
                         Ok(()) => return Ok(()),
-                        Err(e) => log::warn!("Indigo 底部慢拉停顿打开多任务失败，尝试回退方案: {e}"),
+                        Err(e) => log::warn!(
+                            "{}",
+                            crate::t!("Indigo 底部慢拉停顿打开多任务失败，尝试回退方案: {}", e)
+                        ),
                     }
                 }
                 let (x1, y1) = orient.ui_to_hid(0.5, 0.995);
@@ -1022,9 +1046,9 @@ impl CoreDeviceController {
             }
             ControlCommand::Rotate { clockwise } => {
                 let Some(ori) = self.orientation_svc.as_mut() else {
-                    return Err(IscrcpyError::Unsupported(
-                        "硬件方向控制服务不可用（无法执行 Alt+R 旋转）".into(),
-                    ));
+                    return Err(IscrcpyError::Unsupported(crate::t!(
+                        "硬件方向控制服务不可用（无法执行 Alt+R 旋转）"
+                    )));
                 };
                 let dir = if clockwise {
                     RotationDirection::Right
@@ -1042,19 +1066,28 @@ impl CoreDeviceController {
                     _ => self.orientation.rotated(clockwise),
                 };
                 log::info!(
-                    "硬件旋转成功: {:?} -> {:?} (非平面={:?}, 方向锁定={})",
-                    dir,
-                    state.orientation,
-                    state.non_flat_orientation,
-                    state.locked
+                    "{}",
+                    crate::t!(
+                        "硬件旋转成功: {} -> {} (非平面={}, 方向锁定={})",
+                        format!("{:?}", dir),
+                        format!("{:?}", state.orientation),
+                        format!("{:?}", state.non_flat_orientation),
+                        state.locked
+                    )
                 );
                 if state.locked {
-                    log::warn!("设备方向锁定已开启，系统可能会把画面恢复为原方向");
+                    log::warn!(
+                        "{}",
+                        crate::t!("设备方向锁定已开启，系统可能会把画面恢复为原方向")
+                    );
                 }
             }
             ControlCommand::SetOrientation { orientation } => {
                 if self.orientation != orientation {
-                    log::info!("触控坐标系已同步至方向: {orientation:?}");
+                    log::info!(
+                        "{}",
+                        crate::t!("触控坐标系已同步至方向: {}", format!("{orientation:?}"))
+                    );
                     self.orientation = orientation;
                 }
             }
@@ -1126,7 +1159,7 @@ impl CoreDeviceController {
                 if let Some(pb) = self.pasteboard.as_mut() {
                     pb.set_image(&data, &uti, GENERAL_PASTEBOARD).await?;
                 } else {
-                    return Err(IscrcpyError::Unsupported("Pasteboard 服务不可用".into()));
+                    return Err(IscrcpyError::Unsupported(crate::t!("Pasteboard 服务不可用")));
                 }
             }
         }
@@ -1135,9 +1168,9 @@ impl CoreDeviceController {
 
     async fn send_indigo_button(&mut self, usage_page: u64, usage_code: u64) -> Result<()> {
         let Some(indigo) = self.indigo.as_mut() else {
-            return Err(IscrcpyError::Unsupported(
-                "Indigo 硬件按键通道不可用（无法发送音量/电源按键）".into(),
-            ));
+            return Err(IscrcpyError::Unsupported(crate::t!(
+                "Indigo 硬件按键通道不可用（无法发送音量/电源按键）"
+            )));
         };
         indigo
             .send_button(usage_page, usage_code, ButtonState::Down)
@@ -1218,7 +1251,7 @@ impl CoreDeviceController {
 
     async fn press_chord(&mut self, usages: &[u16]) -> Result<()> {
         let Some(kb) = self.keyboard.as_mut() else {
-            return Err(IscrcpyError::Unsupported("虚拟键盘服务不可用".into()));
+            return Err(IscrcpyError::Unsupported(crate::t!("虚拟键盘服务不可用")));
         };
         let valid: Vec<KeyboardUsage> = usages
             .iter()
@@ -1242,13 +1275,13 @@ impl CoreDeviceController {
             self.uhid
                 .set_main_keyboard_usages(kb, modifiers.iter().copied())
                 .await
-                .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 按下修饰键失败: {e}")))?;
+                .map_err(|e| IscrcpyError::Control(crate::t!("mainKeyboard 按下修饰键失败: {}", e)))?;
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         self.uhid
             .set_main_keyboard_usages(kb, valid.iter().copied())
             .await
-            .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 发送组合键失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Control(crate::t!("mainKeyboard 发送组合键失败: {}", e)))?;
         tokio::time::sleep(Duration::from_millis(120)).await;
         if !keys.is_empty() && !modifiers.is_empty() {
             let _ = self
@@ -1260,7 +1293,7 @@ impl CoreDeviceController {
         self.uhid
             .set_main_keyboard_usages(kb, std::iter::empty())
             .await
-            .map_err(|e| IscrcpyError::Control(format!("mainKeyboard 释放按键失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Control(crate::t!("mainKeyboard 释放按键失败: {}", e)))?;
         Ok(())
     }
 

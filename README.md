@@ -1,171 +1,175 @@
 # iScrcpy (iOS Screen Copy)
 
-Windows 原生、**零 iOS App、免签名、免 Mac** 的 iOS / iPadOS 纯 USB 60 FPS 实时投屏与高速反控工具及开源 SDK（Rust + C ABI），设计目标类比 Android [scrcpy](https://github.com/genymobile/scrcpy)。
+English | [简体中文](README.zh-CN.md)
 
-## 演示预览
+A Windows-native, **zero iOS app, no signing, no Mac** pure-USB 60 FPS real-time screen mirroring and low-latency control tool for iOS / iPadOS, plus an open-source SDK (Rust + C ABI). It is modeled after Android's [scrcpy](https://github.com/genymobile/scrcpy).
 
-> 以下演示为 Windows 11 真机 USB 直连 iPad 实录，已对设备名称及桌面相册/定位等敏感信息做模糊脱敏处理。
+## Demo
 
-![iScrcpy (iOS Screen Copy) 纯 USB 实时投屏与 iPad 反控演示](docs/assets/demo.gif)
+> The demo below was recorded on a real iPad connected over USB to Windows 11. Sensitive information (device name, desktop albums and location) has been blurred.
 
----
-
-## 核心特性
-
-- **零 iOS App / 免签名 / 100% 画面一致**：无需在 iPhone/iPad 安装 WebDriverAgent 或自签 App，无需 Mac，不替换 Apple 官方 USB 驱动，无需 `wintun`。
-- **纯 USB 60 FPS 视频管线（默认零 AirPlay）**：
-  - **iOS 27.0+**：自动启用原生纯 USB `CoreDevice DisplayStream`（HEVC RTP 经用户态 IPv6 UDP 隧道）。
-  - **iOS 17–26（默认主力）**：纯 Rust **QuickTime USB (`0xFF/0x2A`, `Valeria=true`)** 硬件 H.264 60 FPS 流——完全不走 AirPlay，播放 B 站 / YouTube 等视频时设备与电脑画面 100% 同步，不会触发「此视频正在 AirPlay 设备上播放」或退出断流（需一次性挂载逐设备 `libusb-win32` 滤镜驱动）。
-  - **可选 AirPlay 镜像 (`--video airplay`)**：仅手动指定时启用，支持原生 Windows Bonjour 定向物理网卡广播与自动连屏。
-  - **离线扩展与兜底**：内置 `usb-agent`（ReplayKit 经 `usbmux` TCP 推流）及纯 USB `DVT / ScreenCapture` 截屏流。
-- **纯 USB 极速反控（<5ms）**：基于 Apple CoreDevice 用户态 RSD 隧道与 `UniversalHidService`（`dtuhidd`），原生支持 **5 指多点触控、实时跟手拖拽、原生边缘手势（底部 Home 条上滑、右上角下拉控制中心）、滚轮惯性滑动、双指捏合缩放、虚拟 USB 硬件键盘、双向剪贴板（支持中文/Unicode 瞬时粘贴）以及 90° 旋转**；QuickTime 隐藏配置下内置纯 Rust `0xFE` USBMux 共存桥，保证单根数据线同时承载 60 FPS 视频与反控。
-- **Windows 原生低延迟渲染管线**：Media Foundation `CODECAPI_AVLowLatencyMode` 硬件 H.264/HEVC 解码直出 NV12 → Direct3D 11 HLSL GPU 着色器渲染 + **1-slot 最新帧覆写邮箱**，杜绝帧队列积压。
-- **USB PCM 音频实时播放（可选 `--qt-audio`）**：默认不抢占音频，iPad/iPhone 扬声器照常发声；加 `--qt-audio` 后将 QuickTime 纯 USB `EAT!` 音频包解析为 48 kHz / 16-bit 立体声 LPCM 经 **Windows WASAPI** 低延迟播放，并支持运行时静音与音量调节。
-- **MP4 音画合流热录屏**：纯 Rust MP4 封装（`avcC`/`hvcC` + Media Foundation AAC-LC 编码），录制中随时开始/停止，自动写 `moov`，支持方向矩阵与视频参数变化自动分段。
-- **MuMu 风格暗黑窄顶栏 + 多设备标签页**：36px 自绘一体化暗色顶栏、设备 Tab（在线/录制/静音状态）、高频快捷按钮与 `...` 折叠菜单、状态 HUD 与 Toast；多台 USB iOS 设备以标签页同窗管理，支持 **多机同步控制**。
-- **游戏级交互**：光标中心滚轮/捏合、`Ctrl+拖动` 双指缩放旋转、`Shift+拖动` 双指平移、双击黑边自适应窗口、1:1 像素、全屏、OBS 友好的纯净无边框采集模式；可视化 **键鼠映射**（WASD 摇杆 + 鼠标视角 + 映射点击/长按）与内置 FPS 键位方案；XInput 手柄映射。
-- **桌面级体验**：断线自动重连、`config.toml` 配置持久化、截图直进 Windows 剪贴板并保存 PNG、拖放 `.ipa` 安装 / 拖图片写入设备剪贴板、JSON 操作宏录制与回放、全局老板键（`Ctrl+Alt+H` 一键隐藏并静音）。
-- **可嵌入开源 SDK（Rust + C ABI）**：同时产出 Rust crate 与 `iscrcpy_core.dll`（配标准 C 头文件 [`bindings/include/iscrcpy.h`](bindings/include/iscrcpy.h) 与 Python `ctypes` 示例），便于 C++ / C# / Python / Electron / Tauri 集成。
+![iScrcpy (iOS Screen Copy) pure-USB real-time mirroring and iPad control demo](docs/assets/demo.gif)
 
 ---
 
-## 快速开始
+## Key features
 
-### 环境要求
+- **Zero iOS app / no signing / 100% screen parity**: no WebDriverAgent or self-signed app on the iPhone/iPad, no Mac, Apple's official USB drivers are untouched, no `wintun` required.
+- **Pure-USB 60 FPS video pipeline (zero AirPlay by default)**:
+  - **iOS 27.0+**: automatically uses the native pure-USB `CoreDevice DisplayStream` (HEVC RTP over a userspace IPv6 UDP tunnel).
+  - **iOS 17–26 (default)**: pure-Rust **QuickTime USB (`0xFF/0x2A`, `Valeria=true`)** hardware H.264 60 FPS stream — no AirPlay at all; the device and PC displays stay 100% in sync when playing Bilibili / YouTube videos, and never trigger "This video is playing on an AirPlay device" or stream teardown (requires a one-time per-device `libusb-win32` filter driver mount).
+  - **Optional AirPlay mirroring (`--video airplay`)**: opt-in only; supports native Windows Bonjour broadcast on a specific physical NIC and automatic screen-connect.
+  - **Offline extensions and fallbacks**: built-in `usb-agent` (ReplayKit streamed over `usbmux` TCP) and a pure-USB `DVT / ScreenCapture` screenshot stream.
+- **Pure-USB ultra-low-latency control (<5ms)**: based on Apple CoreDevice userspace RSD tunnels and `UniversalHidService` (`dtuhidd`), with native **5-finger multi-touch, real-time drag, native edge gestures (swipe up the Home bar, pull down Control Center from the top-right), inertial scrolling, two-finger pinch zoom, a virtual USB hardware keyboard, two-way clipboard (instant Chinese/Unicode paste) and 90° rotation**. Under the hidden QuickTime configuration a pure-Rust `0xFE` USBMux coexistence bridge is built in, so a single cable carries both the 60 FPS video and control.
+- **Windows-native low-latency rendering pipeline**: Media Foundation `CODECAPI_AVLowLatencyMode` hardware H.264/HEVC decode straight to NV12 → Direct3D 11 HLSL GPU shader rendering + a **1-slot newest-frame-overwrite mailbox** that prevents frame queue buildup.
+- **USB PCM audio playback (optional `--qt-audio`)**: off by default so the iPad/iPhone speaker keeps playing; with `--qt-audio`, QuickTime pure-USB `EAT!` audio packets are parsed into 48 kHz / 16-bit stereo LPCM and played through **Windows WASAPI** with low latency, including runtime mute and volume control.
+- **MP4 audio+video hot recording**: pure-Rust MP4 muxing (`avcC`/`hvcC` + Media Foundation AAC-LC encoding); start/stop recording anytime, automatic `moov` writing, orientation-matrix support and automatic segmentation on video parameter changes.
+- **MuMu-style dark slim top bar + multi-device tabs**: 36px self-drawn dark integrated top bar, device tabs (online/recording/muted status), frequent-action shortcut buttons and a `...` overflow menu, status HUD and toasts; multiple USB iOS devices are managed as tabs in one window with **multi-device sync control**.
+- **Game-grade interaction**: cursor-center wheel/pinch, `Ctrl+drag` two-finger zoom+rotate, `Shift+drag` two-finger pan, double-click the black bars to fit the window, 1:1 pixels, fullscreen, OBS-friendly clean borderless capture mode; visual **key/mouse mapping** (WASD stick + mouse look + tap/hold binds) and a built-in FPS key layout; XInput gamepad mapping.
+- **Desktop-grade experience**: automatic reconnect on disconnect, `config.toml` persistence, screenshots straight to the Windows clipboard plus PNG saving, drag-and-drop `.ipa` install / image to device clipboard, JSON action macro recording and replay, and a global boss key (`Ctrl+Alt+H` hides and mutes instantly).
+- **Embeddable open-source SDK (Rust + C ABI)**: produces both a Rust crate and `iscrcpy_core.dll` (with the standard C header [`bindings/include/iscrcpy.h`](bindings/include/iscrcpy.h) and a Python `ctypes` example), for C++ / C# / Python / Electron / Tauri integration.
+- **Bilingual UI (Chinese / English)**: the window UI, CLI help and messages support 中文 / English. The language follows the system UI language automatically and can be overridden with `--lang zh|en` or the `ISCRCPY_LANG` environment variable.
 
-1. **系统**：Windows 10 / 11（x64）。
-2. **Apple USB 驱动**：系统已安装 Apple Mobile Device Service（安装 iTunes / Apple Devices 即可）。
-3. **iOS / iPadOS 设备**：USB 连接电脑、解锁并信任此电脑，并在 **设置 → 隐私与安全性 → 开发者模式** 中开启开发者模式。
-4. **逐设备 USB 滤镜驱动（首次自动引导）**：直接启动 `iscrcpy.exe` 时会自动检测当前 Apple 设备的 `libusb-win32` 逐设备滤镜状态，未安装时弹窗一键请求 UAC 管理员提权安装（仅向目标 Apple 复合父设备写入 `UpperFilters`，不替换原厂驱动），安装完成后自动继续投屏。也可手动管理：
+---
+
+## Quick start
+
+### Requirements
+
+1. **OS**: Windows 10 / 11 (x64).
+2. **Apple USB drivers**: Apple Mobile Device Service installed (install iTunes or Apple Devices).
+3. **iOS / iPadOS device**: connect via USB, unlock and trust this computer, and enable Developer Mode in **Settings → Privacy & Security → Developer Mode**.
+4. **Per-device USB filter driver (guided automatically on first run)**: launching `iscrcpy.exe` detects the per-device `libusb-win32` filter state of the current Apple device; if missing, a dialog offers one-click UAC elevation to install it (it only writes `UpperFilters` for the target Apple composite parent device — the stock driver is not replaced), and mirroring continues automatically afterwards. Manual management:
    ```powershell
-   .\target\release\iscrcpy.exe driver status      # 查看驱动与实时栈状态
-   .\target\release\iscrcpy.exe driver install     # 手动提权安装逐设备滤镜
-   .\target\release\iscrcpy.exe driver uninstall   # 一键卸载并恢复原厂驱动
+   .\target\release\iscrcpy.exe driver status      # show driver and live stack status
+   .\target\release\iscrcpy.exe driver install     # elevated per-device filter install
+   .\target\release\iscrcpy.exe driver uninstall   # one-click uninstall, restore stock stack
    ```
 
-### 下载预编译包
+### Download prebuilt packages
 
-可直接到 [GitHub Releases](https://github.com/wellingfeng/iScrcpy/releases) 下载最新构建：
+Get the latest builds from [GitHub Releases](https://github.com/wellingfeng/iScrcpy/releases):
 
-- `latest` Release：每次推送到 `main` 或手动运行 `Build Windows EXE` 工作流后自动构建并更新发布，包含：
-  - `iscrcpy-windows-x86_64.zip`（推荐）：完整便携包，解压后保持目录结构直接运行其中的 `iscrcpy.exe` 即可（内含 `iscrcpy_core.dll`、`scripts/` 驱动安装卸载脚本与 `drivers/libusb-win32/` 驱动文件，缺驱动时一键提权安装功能依赖这些相对目录）。
-  - `iscrcpy.exe`：单独的主程序文件（不含驱动脚本时无法使用自动安装滤镜功能）。
-- 推送 `v*` 格式的标签（如 `git tag v0.1.0 && git push origin v0.1.0`）会自动创建对应的正式版本 Release，同样附带上述 zip 与单文件 exe。
+- The `latest` Release: rebuilt automatically on every push to `main` or manual run of the `Build Windows EXE` workflow, containing:
+  - `iscrcpy-windows-x86_64.zip` (recommended): full portable package. Unzip keeping the directory structure and run `iscrcpy.exe` inside (includes `iscrcpy_core.dll`, the `scripts/` driver install/uninstall scripts and `drivers/libusb-win32/` driver files, which the one-click elevated driver install depends on).
+  - `iscrcpy.exe`: standalone main executable (automatic filter-driver installation is unavailable without the driver scripts).
+- Pushing a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) creates a proper versioned Release with the same zip and standalone exe.
 
-推送到其它分支或向 `main` 提交 PR 也会触发 `windows-latest` 构建，并在对应 Actions 运行页面上传 30 天有效的 Artifacts（`iscrcpy-windows-x86_64` 与 `iscrcpy-exe-standalone`），不更新 Releases。
+Pushes to other branches or PRs against `main` also trigger a `windows-latest` build and upload 30-day artifacts (`iscrcpy-windows-x86_64` and `iscrcpy-exe-standalone`) to the Actions run page without updating Releases.
 
-### 从源码构建
+### Build from source
 
-需要已安装 [Rust 工具链](https://rustup.rs/)（MSVC target）：
+A [Rust toolchain](https://rustup.rs/) (MSVC target) is required:
 
 ```powershell
 cargo build --release
 ```
 
-主要构建产物：
-- 命令行与 D3D11 投屏客户端：`target\release\iscrcpy.exe`
-- 动态链接库（C ABI）：`target\release\iscrcpy_core.dll`
+Main build outputs:
+- CLI and D3D11 mirroring client: `target\release\iscrcpy.exe`
+- Dynamic library (C ABI): `target\release\iscrcpy_core.dll`
 
 ---
 
-## 常用命令
+## Common commands
 
 ```powershell
-# 1. 查看已连接的 USB iOS 设备与详细能力状态
+# 1. List connected USB iOS devices and detailed capability status
 .\target\release\iscrcpy.exe devices
 .\target\release\iscrcpy.exe info
 
-# 2. 启动实时投屏 + USB 反控窗口（默认纯 USB 60 FPS）
+# 2. Start live mirroring + USB control window (default pure USB 60 FPS)
 .\target\release\iscrcpy.exe
-.\target\release\iscrcpy.exe --always-on-top        # 窗口置顶
-.\target\release\iscrcpy.exe --no-driver-prompt     # 无人值守模式禁用驱动弹窗
-.\target\release\iscrcpy.exe --auto-install-driver  # 缺驱动时跳过确认直接提权安装
+.\target\release\iscrcpy.exe --always-on-top        # keep window on top
+.\target\release\iscrcpy.exe --no-driver-prompt     # unattended mode, no driver popup
+.\target\release\iscrcpy.exe --auto-install-driver  # skip confirmation, elevate directly
+.\target\release\iscrcpy.exe --lang en              # force English UI (zh / en / auto)
 
-# 3. MP4 音画合流录屏（录制中可按 Alt+E / 顶栏录制按钮热启停）
+# 3. MP4 audio+video recording (Alt+E or the top-bar record button toggles it live)
 .\target\release\iscrcpy.exe --record recordings\demo.mp4
 
-# 3.1 透明度/全屏/无边框/键鼠映射/多设备同步
+# 3.1 transparency/fullscreen/borderless/keymap/multi-device sync
 .\target\release\iscrcpy.exe --fullscreen --sharpen 0.45
-.\target\release\iscrcpy.exe --borderless                 # OBS 窗口采集友好
+.\target\release\iscrcpy.exe --borderless                 # OBS window-capture friendly
 .\target\release\iscrcpy.exe --keymap profiles\fps.json --keymap-enable
-.\target\release\iscrcpy.exe --sync                       # 多台 USB 设备同窗标签页 + 同步控制
-.\target\release\iscrcpy.exe --qt-audio                  # 开启 USB 音频到电脑播放（默认关闭，iPad 扬声器发声）
-.\target\release\iscrcpy.exe --gamepad                    # XInput 手柄映射
-.\target\release\iscrcpy.exe --no-reconnect --no-config   # 关闭自动重连 / 不读写配置
+.\target\release\iscrcpy.exe --sync                       # multi-device tabs + synced control
+.\target\release\iscrcpy.exe --qt-audio                  # USB audio to PC (off by default)
+.\target\release\iscrcpy.exe --gamepad                    # XInput gamepad mapping
+.\target\release\iscrcpy.exe --no-reconnect --no-config   # disable reconnect / config IO
 
-# 4. 仅查看（禁用反控）或手动指定视频后端
+# 4. View-only (no control) or manual video backend selection
 .\target\release\iscrcpy.exe --no-control
 .\target\release\iscrcpy.exe --video quicktime
-.\target\release\iscrcpy.exe --video airplay        # 可选局域网 AirPlay 镜像
-.\target\release\iscrcpy.exe --video screenshot     # 纯 USB 截屏兜底模式
+.\target\release\iscrcpy.exe --video airplay        # optional LAN AirPlay mirroring
+.\target\release\iscrcpy.exe --video screenshot     # pure-USB screenshot fallback
 
-# 5. 脚本化 USB 控制（毫秒级执行，适合自动化测试）
+# 5. Scripted USB control (millisecond latency, ideal for test automation)
 .\target\release\iscrcpy.exe control tap 0.5 0.5
 .\target\release\iscrcpy.exe control drag 0.5 0.7 0.5 0.3
-.\target\release\iscrcpy.exe control text "你好 iScrcpy"
+.\target\release\iscrcpy.exe control text "Hello iScrcpy"
 .\target\release\iscrcpy.exe control home
 .\target\release\iscrcpy.exe control rotate
 .\target\release\iscrcpy.exe control screenshot shot.png
-.\target\release\iscrcpy.exe control volume-up            # 音量加（volume-down / volume-mute）
-.\target\release\iscrcpy.exe control notification         # 通知中心
-.\target\release\iscrcpy.exe control power                # 电源键
+.\target\release\iscrcpy.exe control volume-up            # volume up (volume-down / volume-mute)
+.\target\release\iscrcpy.exe control notification         # Notification Center
+.\target\release\iscrcpy.exe control power                # power button
 .\target\release\iscrcpy.exe control clipboard-image pic.png
 
-# 5.1 操作宏 / 键位模板 / IPA 安装
+# 5.1 action macros / keymap templates / IPA install
 .\target\release\iscrcpy.exe keymap init profiles\fps.json
 .\target\release\iscrcpy.exe macro info recordings\macros\macro_xxx.json
 .\target\release\iscrcpy.exe macro replay recordings\macros\macro_xxx.json --speed 1.5 --loops 3
 .\target\release\iscrcpy.exe install app.ipa
 
-# 6. 实机自动化验收（连续 USB 拖拽 + 帧率/硬解/码率基准测试）
+# 6. On-device automated acceptance (continuous USB drag + FPS/hardware-decode/bitrate benchmark)
 .\target\release\iscrcpy.exe bench --duration 5 --save-frame first_frame.png
 ```
 
 ---
 
-## 窗口交互与快捷键
+## Window interactions & shortcuts
 
-| 操作 / 快捷键 | 功能 |
+| Action / shortcut | Function |
 | :--- | :--- |
-| 左键点击 / 按住拖动 | 单指触控、跟手拖拽与原生边缘手势（底部 Home 条上滑 / 右上角下拉控制中心） |
-| 鼠标滚轮 | 惯性上下滑动 |
-| `Ctrl + 滚轮` | 双指捏合缩放 |
-| `Shift + 滚轮` | 双指横向滑动 |
-| `Ctrl + 左键拖动` | 双指捏合缩放 + 旋转（以按下点为中心） |
-| `Shift + 左键拖动` | 双指同向平行拖动 |
-| 双击视频黑边 | 自动调整窗口到当前画面比例（去黑边） |
-| 右键 | 返回主屏幕（Home / `Cmd+H`） |
-| 中键 | 多任务切换器（App Switcher） |
-| 键盘直接输入 | 透传至虚拟 USB 硬件键盘（`mainKeyboard`） |
-| `Ctrl + V` | 将 Windows 剪贴板（含中文 / Emoji）同步至 iOS 并粘贴 |
-| `Ctrl + C` | 复制 iOS 选中文本并同步回 Windows 剪贴板 |
-| `Alt + H` | 主屏幕（Home） |
-| `Alt + S` | 多任务切换器 |
-| `Alt + C` | 控制中心 |
-| `Alt + R` / `Ctrl + Shift + R` | 顺时针旋转屏幕 90°（`Alt + R` 被其他程序全局占用时可用备用键 `Ctrl + Shift + R`） |
-| `Alt + M` | 通过 USB HID 自动连接 AirPlay 屏幕镜像 |
-| `Alt + P` | 截图保存 PNG **并复制到 Windows 剪贴板** |
-| `Alt + L` | 锁屏 |
-| `Alt + F` / `F11` | 全屏 / 退出全屏 |
-| `Alt + G` | 1:1 原始像素 / 自适应切换 |
-| `Alt + B` | 纯净无边框采集模式（隐藏顶栏，适合 OBS 窗口采集） |
-| `Alt + E` | 开始 / 停止 MP4 音画录制 |
-| `Alt + V` | 静音 / 取消静音（开启 `--qt-audio` 时控制电脑播放，否则发送 iPad 静音键） |
-| `Alt + ↑` / `Alt + ↓` | 音量加 / 减 |
-| `Alt + Y` | 多设备同步控制开关 |
-| `F7` | 开始 / 结束操作宏录制（保存 JSON 到 `recordings/macros/`） |
-| `F10` | 回放上次操作宏 |
-| `F8` / `F9` | 键鼠映射开关 / 键位叠加层显示开关 |
-| `Ctrl + Tab` / `Ctrl + 1..9` | 多设备标签页切换 |
-| `Ctrl + Alt + H` | 全局老板键：隐藏窗口并静音，再按恢复 |
+| Left click / press and drag | Single-finger touch, drag and native edge gestures (swipe up the Home bar / pull down Control Center from the top-right) |
+| Mouse wheel | Inertial vertical scrolling |
+| `Ctrl + wheel` | Two-finger pinch zoom |
+| `Shift + wheel` | Two-finger horizontal scroll |
+| `Ctrl + left drag` | Two-finger pinch zoom + rotation (around the press point) |
+| `Shift + left drag` | Two-finger parallel drag |
+| Double-click the black bars | Fit the window to the current aspect ratio (remove black bars) |
+| Right click | Home screen (Home / `Cmd+H`) |
+| Middle click | App Switcher |
+| Direct keyboard input | Forwarded to the virtual USB hardware keyboard (`mainKeyboard`) |
+| `Ctrl + V` | Sync the Windows clipboard (incl. Chinese / Emoji) to iOS and paste |
+| `Ctrl + C` | Copy selected iOS text back to the Windows clipboard |
+| `Alt + H` | Home screen |
+| `Alt + S` | App Switcher |
+| `Alt + C` | Control Center |
+| `Alt + R` / `Ctrl + Shift + R` | Rotate the screen 90° clockwise (`Ctrl + Shift + R` as a fallback when another app globally grabs `Alt + R`) |
+| `Alt + M` | Auto-connect AirPlay screen mirroring over USB HID |
+| `Alt + P` | Save a PNG screenshot **and copy it to the Windows clipboard** |
+| `Alt + L` | Lock screen |
+| `Alt + F` / `F11` | Fullscreen / exit fullscreen |
+| `Alt + G` | Toggle 1:1 native pixels / fit window |
+| `Alt + B` | Clean borderless capture mode (hides the top bar, OBS window capture friendly) |
+| `Alt + E` | Start / stop MP4 audio+video recording |
+| `Alt + V` | Mute / unmute (controls PC playback when `--qt-audio` is on, otherwise sends the iPad mute key) |
+| `Alt + ↑` / `Alt + ↓` | Volume up / down |
+| `Alt + Y` | Toggle multi-device sync control |
+| `F7` | Start / stop action-macro recording (JSON saved to `recordings/macros/`) |
+| `F10` | Replay the last action macro |
+| `F8` / `F9` | Toggle key/mouse mapping / keymap overlay display |
+| `Ctrl + Tab` / `Ctrl + 1..9` | Switch multi-device tabs |
+| `Ctrl + Alt + H` | Global boss key: hide the window and mute, press again to restore |
 
-### 键鼠映射配置（JSON）
+### Key/mouse mapping config (JSON)
 
-`iscrcpy keymap init profiles\fps.json` 会生成内置 FPS 方案模板，支持 `tap`（点击）、`hold`（长按）、`stick`（WASD 摇杆）、`look`（鼠标右键/指定键相对视角）四种绑定以及 `gamepad` 配置：
+`iscrcpy keymap init profiles\fps.json` generates the built-in FPS profile template with four binding types — `tap`, `hold`, `stick` (WASD stick), `look` (mouse right button / a chosen key for relative view) — plus `gamepad` config:
 
 ```json
 {
-  "name": "内置 FPS 方案",
+  "name": "Built-in FPS profile",
   "opacity": 0.55,
   "show_overlay": true,
   "bindings": [
@@ -179,42 +183,42 @@ cargo build --release
 }
 ```
 
-### 配置文件
+### Configuration file
 
-窗口位置/大小、置顶、全屏、无边框、锐化、静音、音量、HUD、同步控制、键位路径与上次宏路径会自动保存到 `%APPDATA%\iScrcpy\config.toml`；启动参数可临时覆盖，`--no-config` 可完全禁用读写。
+Window position/size, always-on-top, fullscreen, borderless, sharpen, mute, volume, HUD, sync control, keymap path and last macro path are saved automatically to `%APPDATA%\iScrcpy\config.toml`; launch arguments temporarily override them, and `--no-config` disables all read/write.
 
-> 说明：OBS 采集请使用「窗口采集」配合 `Alt+B` 纯净无边框模式；Windows 虚拟摄像头输出暂未内置（避免引入需要注册的 COM 驱动组件）。
+> Note: for OBS capture use "Window Capture" with the `Alt+B` clean borderless mode; a Windows virtual camera output is not built in yet (to avoid registering COM driver components).
 
 ---
 
-## SDK 集成（C / Python / Rust）
+## SDK integration (C / Python / Rust)
 
-编译后可直接通过 `target\release\iscrcpy_core.dll` 与 [`bindings/include/iscrcpy.h`](bindings/include/iscrcpy.h) 在外部语言中嵌入投屏帧采集与 USB 反控。运行内置 Python `ctypes` 示例：
+After building, embed frame capture and USB control in other languages via `target\release\iscrcpy_core.dll` and [`bindings/include/iscrcpy.h`](bindings/include/iscrcpy.h). Run the built-in Python `ctypes` example:
 
 ```powershell
 python bindings\python\example_control.py
 ```
 
-Rust 项目可直接依赖工作区内的 `crates/iscrcpy-core`，通过 `Session::start(SessionConfig::default())` 获取 `FrameMailbox` 与 `ControlHandle`。
+Rust projects can depend directly on `crates/iscrcpy-core` in this workspace and obtain a `FrameMailbox` and `ControlHandle` via `Session::start(SessionConfig::default())`.
 
 ---
 
-## 仓库结构
+## Repository layout
 
-| 目录 / 文件 | 说明 |
+| Directory / file | Description |
 | :--- | :--- |
-| `crates/iscrcpy-core` | 核心 SDK（USB RSD 用户态隧道、CoreDevice HID/键盘/剪贴板/旋转、多级视频管线、Media Foundation 硬解、C ABI 导出） |
-| `crates/iscrcpy-render` | Windows 原生 Direct3D 11 零拷贝 NV12 → BGRA 着色器与交互窗口 |
-| `crates/iscrcpy-cli` | `iscrcpy` 命令行入口与驱动检测引导 |
-| `bindings/` | C 头文件 [`iscrcpy.h`](bindings/include/iscrcpy.h) 与 Python 示例 [`example_control.py`](bindings/python/example_control.py) |
-| `drivers/libusb-win32/` | 内置已签名 `libusb-win32` 1.2.6.0 逐设备滤镜驱动组件（LGPL） |
-| `scripts/` | 逐设备 USB 滤镜安装与卸载脚本（含 SHA-256 校验与回滚） |
-| `agent-ios/` | 可选的离线纯 USB ReplayKit 录屏扩展源码与构建脚本 |
-| `docs/ARCHITECTURE.md` | 协议实测记录与防蓝屏低延迟架构说明 |
-| `docs/assets/` | README 演示动图（已做敏感信息模糊脱敏） |
+| `crates/iscrcpy-core` | Core SDK (USB RSD userspace tunnels, CoreDevice HID/keyboard/clipboard/rotation, multi-tier video pipeline, Media Foundation hardware decode, C ABI exports) |
+| `crates/iscrcpy-render` | Windows-native Direct3D 11 zero-copy NV12 → BGRA shader and interactive window |
+| `crates/iscrcpy-cli` | `iscrcpy` CLI entry point and driver detection/guidance |
+| `bindings/` | C header [`iscrcpy.h`](bindings/include/iscrcpy.h) and Python example [`example_control.py`](bindings/python/example_control.py) |
+| `drivers/libusb-win32/` | Bundled signed `libusb-win32` 1.2.6.0 per-device filter driver components (LGPL) |
+| `scripts/` | Per-device USB filter install/uninstall scripts (with SHA-256 verification and rollback) |
+| `agent-ios/` | Optional offline pure-USB ReplayKit recording extension source and build scripts |
+| `docs/ARCHITECTURE.md` | Protocol research notes and anti-blue-screen low-latency architecture notes (Chinese) |
+| `docs/assets/` | README demo GIF (sensitive information blurred) |
 
 ---
 
-## 许可证
+## License
 
-本项目采用 **GPL-3.0-or-later** 许可证（见 [`LICENSE`](LICENSE) 与 `Cargo.toml`）。`drivers/libusb-win32/` 目录下随附的 `libusb-win32` 组件遵循其自带的 LGPL 许可（见 `drivers/libusb-win32/COPYING_LGPL.txt`）。
+This project is licensed under **GPL-3.0-or-later** (see [`LICENSE`](LICENSE) and `Cargo.toml`). The bundled `libusb-win32` components under `drivers/libusb-win32/` follow their own LGPL license (see `drivers/libusb-win32/COPYING_LGPL.txt`).

@@ -176,7 +176,7 @@ impl Recorder {
         let mut st = self
             .state
             .lock()
-            .map_err(|_| IscrcpyError::Video("录制器状态锁损坏".into()))?;
+            .map_err(|_| IscrcpyError::Video(crate::t!("录制器状态锁损坏")))?;
         if st.active.is_some() {
             let _ = finalize_active(&mut st, &self.bytes_written);
         }
@@ -186,7 +186,7 @@ impl Recorder {
             }
         }
         let active = ActiveRecording::create(path.clone())
-            .map_err(|e| IscrcpyError::Video(format!("启动 MP4 录制失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Video(crate::t!("启动 MP4 录制失败: {}", e)))?;
         st.base_path = Some(path);
         st.part = 1;
         st.active = Some(active);
@@ -201,7 +201,7 @@ impl Recorder {
         let mut st = self
             .state
             .lock()
-            .map_err(|_| IscrcpyError::Video("录制器状态锁损坏".into()))?;
+            .map_err(|_| IscrcpyError::Video(crate::t!("录制器状态锁损坏")))?;
         match finalize_active(&mut st, &self.bytes_written) {
             Ok(p) => {
                 st.active = None;
@@ -210,7 +210,7 @@ impl Recorder {
             Err(e) => {
                 st.last_error = Some(e.to_string());
                 st.active = None;
-                Err(IscrcpyError::Video(format!("结束 MP4 录制失败: {e}")))
+                Err(IscrcpyError::Video(crate::t!("结束 MP4 录制失败: {}", e)))
             }
         }
     }
@@ -253,8 +253,8 @@ impl Recorder {
                 st.part + 1,
             );
             log::info!(
-                "录制中视频参数发生变化，切分新分段: {}",
-                next_path.display()
+                "{}",
+                crate::t!("录制中视频参数发生变化，切分新分段: {}", next_path.display())
             );
             match finalize_active(&mut st, &self.bytes_written) {
                 Ok(_) => {
@@ -281,7 +281,7 @@ impl Recorder {
                     }
                 }
                 Err(e) => {
-                    log::warn!("切分录制分段失败: {e}");
+                    log::warn!("{}", crate::t!("切分录制分段失败: {}", e));
                     return;
                 }
             }
@@ -331,7 +331,7 @@ impl Recorder {
                     .fetch_add(sample_data.len() as u64, Ordering::Relaxed);
             }
             Err(e) => {
-                st.last_error = Some(format!("写入视频样本失败: {e}"));
+                st.last_error = Some(crate::t!("写入视频样本失败: {}", e));
             }
         }
     }
@@ -359,7 +359,10 @@ impl Recorder {
                 }
                 Err(e) => {
                     active.aac_failed = true;
-                    log::warn!("AAC 编码器初始化失败，本次录制将仅含视频: {e}");
+                    log::warn!(
+                        "{}",
+                        crate::t!("AAC 编码器初始化失败，本次录制将仅含视频: {}", e)
+                    );
                 }
             }
         }
@@ -377,7 +380,7 @@ impl Recorder {
                 .map(|enc| enc.encode_frame(&frame))
                 .unwrap_or_default();
             if let Err(e) = active.write_aac_frames(encoded) {
-                write_err = Some(format!("写入 AAC 样本失败: {e}"));
+                write_err = Some(crate::t!("写入 AAC 样本失败: {}", e));
             }
         }
         if write_err.is_some() {
@@ -393,7 +396,8 @@ impl Recorder {
 
 impl ActiveRecording {
     fn create(path: PathBuf) -> std::result::Result<Self, String> {
-        let mut file = File::create(&path).map_err(|e| format!("创建 {} 失败: {e}", path.display()))?;
+        let mut file =
+            File::create(&path).map_err(|e| crate::t!("创建 {} 失败: {}", path.display(), e))?;
         // ftyp box: isom / iso2 / avc1 / mp41
         let mut ftyp = Vec::new();
         write_box(&mut ftyp, b"ftyp", &{
@@ -405,17 +409,17 @@ impl ActiveRecording {
             }
             p
         });
-        file.write_all(&ftyp).map_err(|e| format!("写入 ftyp 失败: {e}"))?;
+        file.write_all(&ftyp).map_err(|e| crate::t!("写入 ftyp 失败: {}", e))?;
         let mdat_box_offset = file
             .stream_position()
-            .map_err(|e| format!("获取文件位置失败: {e}"))?;
+            .map_err(|e| crate::t!("获取文件位置失败: {}", e))?;
         // 16-byte large-size mdat header: size=1, 'mdat', 64-bit largesize placeholder.
         let mut header = Vec::with_capacity(16);
         header.extend_from_slice(&1u32.to_be_bytes());
         header.extend_from_slice(b"mdat");
         header.extend_from_slice(&16u64.to_be_bytes());
         file.write_all(&header)
-            .map_err(|e| format!("写入 mdat 头失败: {e}"))?;
+            .map_err(|e| crate::t!("写入 mdat 头失败: {}", e))?;
         Ok(Self {
             path,
             file,
@@ -466,35 +470,35 @@ impl ActiveRecording {
                 }
                 let encoded = enc.encode_frame(&last);
                 self.write_aac_frames(encoded)
-                    .map_err(|e| format!("写入尾部 AAC 失败: {e}"))?;
+                    .map_err(|e| crate::t!("写入尾部 AAC 失败: {}", e))?;
             }
             let drained = enc.finish();
             self.write_aac_frames(drained)
-                .map_err(|e| format!("写入结尾 AAC 失败: {e}"))?;
+                .map_err(|e| crate::t!("写入结尾 AAC 失败: {}", e))?;
         }
         let end_of_mdat = self
             .file
             .stream_position()
-            .map_err(|e| format!("获取 mdat 结尾位置失败: {e}"))?;
+            .map_err(|e| crate::t!("获取 mdat 结尾位置失败: {}", e))?;
         let mdat_size = end_of_mdat - self.mdat_box_offset;
         // Patch the 64-bit largesize at offset+8; size field stays 1 ('large size').
         self.file
             .seek(SeekFrom::Start(self.mdat_box_offset + 8))
-            .map_err(|e| format!("定位 mdat 头失败: {e}"))?;
+            .map_err(|e| crate::t!("定位 mdat 头失败: {}", e))?;
         self.file
             .write_all(&mdat_size.to_be_bytes())
-            .map_err(|e| format!("回写 mdat 大小失败: {e}"))?;
+            .map_err(|e| crate::t!("回写 mdat 大小失败: {}", e))?;
         self.file
             .seek(SeekFrom::Start(end_of_mdat))
-            .map_err(|e| format!("定位 moov 位置失败: {e}"))?;
+            .map_err(|e| crate::t!("定位 moov 位置失败: {}", e))?;
 
         let moov = build_moov(self);
         self.file
             .write_all(&moov)
-            .map_err(|e| format!("写入 moov 失败: {e}"))?;
+            .map_err(|e| crate::t!("写入 moov 失败: {}", e))?;
         self.file
             .flush()
-            .map_err(|e| format!("刷新 MP4 文件失败: {e}"))?;
+            .map_err(|e| crate::t!("刷新 MP4 文件失败: {}", e))?;
         Ok(())
     }
 }
@@ -1205,7 +1209,7 @@ struct AacEncoder;
 #[cfg(not(windows))]
 impl AacEncoder {
     fn new(_sample_rate: u32, _channels: u16) -> std::result::Result<Self, String> {
-        Err("AAC 编码仅支持 Windows Media Foundation".into())
+        Err(crate::t!("AAC 编码仅支持 Windows Media Foundation"))
     }
     fn encode_frame(&mut self, _pcm: &[u8]) -> Vec<Vec<u8>> {
         Vec::new()
@@ -1241,7 +1245,7 @@ mod aac_mf {
         MF_INIT.call_once(|| unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
-                err = Some(format!("MFStartup 失败: {e}"));
+                err = Some(crate::t!("MFStartup 失败: {}", e));
             }
         });
         if let Some(e) = err {
@@ -1268,7 +1272,7 @@ mod aac_mf {
         pub fn new(sample_rate: u32, channels: u16) -> Result<Self, String> {
             ensure_mf_started()?;
             if sample_rate != 48_000 {
-                return Err(format!("AAC 编码器仅支持 48 kHz（收到 {sample_rate}）"));
+                return Err(crate::t!("AAC 编码器仅支持 48 kHz（收到 {}）", sample_rate));
             }
             unsafe {
                 let input_info = MFT_REGISTER_TYPE_INFO {
@@ -1289,7 +1293,7 @@ mod aac_mf {
                     &mut activates_ptr,
                     &mut count,
                 )
-                .map_err(|e| format!("枚举 AAC 编码器 MFT 失败: {e}"))?;
+                .map_err(|e| crate::t!("枚举 AAC 编码器 MFT 失败: {}", e))?;
                 let mut chosen: Option<IMFTransform> = None;
                 if !activates_ptr.is_null() {
                     let activates = std::slice::from_raw_parts(activates_ptr, count as usize);
@@ -1304,10 +1308,10 @@ mod aac_mf {
                     }
                     CoTaskMemFree(Some(activates_ptr as *const _));
                 }
-                let mft = chosen.ok_or_else(|| "系统未找到 AAC 音频编码器 MFT".to_string())?;
+                let mft = chosen.ok_or_else(|| crate::t!("系统未找到 AAC 音频编码器 MFT"))?;
 
                 let in_type: IMFMediaType =
-                    MFCreateMediaType().map_err(|e| format!("创建 AAC 输入类型失败: {e}"))?;
+                    MFCreateMediaType().map_err(|e| crate::t!("创建 AAC 输入类型失败: {}", e))?;
                 in_type
                     .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
                     .map_err(|e| e.to_string())?;
@@ -1341,7 +1345,7 @@ mod aac_mf {
                     idx += 1;
                 }
                 if out_types.is_empty() {
-                    return Err("AAC 编码器未提供任何输出类型".into());
+                    return Err(crate::t!("AAC 编码器未提供任何输出类型"));
                 }
                 let aac_type = out_types
                     .iter()
@@ -1352,17 +1356,17 @@ mod aac_mf {
                             && mt.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).ok() == Some(channels as u32)
                             && mt.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).ok() == Some(sample_rate)
                     })
-                    .ok_or_else(|| "AAC 编码器未提供 AAC 输出类型".to_string())?
+                    .ok_or_else(|| crate::t!("AAC 编码器未提供 AAC 输出类型"))?
                     .clone();
                 let _ = aac_type.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0);
                 mft.SetOutputType(0, &aac_type, 0)
-                    .map_err(|e| format!("设置 AAC 输出类型失败: {e}"))?;
+                    .map_err(|e| crate::t!("设置 AAC 输出类型失败: {}", e))?;
                 mft.SetInputType(0, &in_type, 0)
-                    .map_err(|e| format!("设置 AAC 输入类型失败: {e}"))?;
+                    .map_err(|e| crate::t!("设置 AAC 输入类型失败: {}", e))?;
 
                 let info = mft
                     .GetOutputStreamInfo(0)
-                    .map_err(|e| format!("获取 AAC 输出流信息失败: {e}"))?;
+                    .map_err(|e| crate::t!("获取 AAC 输出流信息失败: {}", e))?;
                 let provides_samples = (info.dwFlags & 0x300) != 0;
                 let output_buf_size = info.cbSize.max(64 * 1024);
 
@@ -1538,7 +1542,7 @@ mod tests {
     #[test]
     fn recorder_writes_playable_mp4_with_aac_and_h264() {
         let Some((aus, sps, pps)) = generate_h264_aus() else {
-            eprintln!("跳过 MP4 录制测试（ffmpeg 不可用）");
+            eprintln!("{}", crate::t!("跳过 MP4 录制测试（ffmpeg 不可用）"));
             return;
         };
         let tmp = std::env::temp_dir().join(format!(
@@ -1552,7 +1556,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let rec = Recorder::new();
         if let Err(e) = AacEncoder::new(48_000, 2) {
-            panic!("AAC 编码器初始化失败: {e}");
+            panic!("{}", crate::t!("AAC 编码器初始化失败: {}", e));
         }
         rec.start(&tmp).expect("start recording");
         let cfg = VideoTrackConfig {
@@ -1600,9 +1604,21 @@ mod tests {
             .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("\"h264\""), "ffprobe 应识别 h264 视频轨: {text}");
-            assert!(text.contains("\"aac\""), "ffprobe 应识别 aac 音频轨: {text}");
-            assert!(text.contains("48000"), "ffprobe 应识别 48kHz 采样率: {text}");
+            assert!(
+                text.contains("\"h264\""),
+                "{}",
+                crate::t!("ffprobe 应识别 h264 视频轨: {}", text)
+            );
+            assert!(
+                text.contains("\"aac\""),
+                "{}",
+                crate::t!("ffprobe 应识别 aac 音频轨: {}", text)
+            );
+            assert!(
+                text.contains("48000"),
+                "{}",
+                crate::t!("ffprobe 应识别 48kHz 采样率: {}", text)
+            );
         }
         let _ = std::fs::remove_file(&tmp);
     }

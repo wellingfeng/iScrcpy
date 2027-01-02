@@ -91,10 +91,10 @@ impl DecodedFrame {
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
             .write_header()
-            .map_err(|e| crate::error::IscrcpyError::Video(format!("PNG 编码头失败: {e}")))?;
+            .map_err(|e| crate::error::IscrcpyError::Video(crate::t!("PNG 编码头失败: {}", e)))?;
         writer
             .write_image_data(&rgba)
-            .map_err(|e| crate::error::IscrcpyError::Video(format!("PNG 写入失败: {e}")))?;
+            .map_err(|e| crate::error::IscrcpyError::Video(crate::t!("PNG 写入失败: {}", e)))?;
         Ok(())
     }
 }

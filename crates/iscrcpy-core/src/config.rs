@@ -118,7 +118,7 @@ impl AppConfig {
     pub fn load_from(path: &std::path::Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
-                log::warn!("配置文件解析失败，使用默认配置: {e}");
+                log::warn!("{}", crate::t!("配置文件解析失败，使用默认配置: {}", e));
                 Self::default()
             }),
             Err(_) => Self::default(),
@@ -134,7 +134,7 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self)
-            .map_err(|e| crate::error::IscrcpyError::Config(format!("序列化配置失败: {e}")))?;
+            .map_err(|e| crate::error::IscrcpyError::Config(crate::t!("序列化配置失败: {}", e)))?;
         std::fs::write(path, text)?;
         Ok(())
     }

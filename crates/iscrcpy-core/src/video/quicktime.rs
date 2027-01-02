@@ -328,8 +328,9 @@ impl StreamFramer {
                 let len = u32_le(bytes) as usize;
                 if len < 8 || len > MAX_PACKET_BYTES {
                     self.reset();
-                    return Err(IscrcpyError::Video(format!(
-                        "非法 QuickTime USB 包长度: {len}"
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "非法 QuickTime USB 包长度: {}",
+                        len
                     )));
                 }
                 if bytes.len() >= len {
@@ -349,8 +350,9 @@ impl StreamFramer {
             let len = u32_le(&self.buf) as usize;
             if len < 8 || len > MAX_PACKET_BYTES {
                 self.reset();
-                return Err(IscrcpyError::Video(format!(
-                    "非法 QuickTime USB 包长度: {len}"
+                return Err(IscrcpyError::Video(crate::t!(
+                    "非法 QuickTime USB 包长度: {}",
+                    len
                 )));
             }
             let take = (len - self.buf.len()).min(bytes.len());
@@ -368,7 +370,7 @@ impl StreamFramer {
 
     fn parse_payload(payload: &[u8]) -> Result<QtPacket> {
         if payload.len() < 4 {
-            return Err(IscrcpyError::Video("QuickTime 包过短".into()));
+            return Err(IscrcpyError::Video(crate::t!("QuickTime 包过短")));
         }
         let magic = u32_le(payload);
         let kind = match magic {
@@ -464,13 +466,11 @@ pub struct ParsedAudioSample {
 
 fn read_cm_chunk<'a>(bytes: &'a [u8], off: &mut usize) -> Result<(u32, &'a [u8])> {
     if bytes.len().saturating_sub(*off) < 8 {
-        return Err(IscrcpyError::Video("CoreMedia chunk 头截断".into()));
+        return Err(IscrcpyError::Video(crate::t!("CoreMedia chunk 头截断")));
     }
     let len = u32_le(&bytes[*off..*off + 4]) as usize;
     if len < 8 || len > bytes.len() - *off {
-        return Err(IscrcpyError::Video(format!(
-            "非法 CoreMedia chunk 长度: {len}"
-        )));
+        return Err(IscrcpyError::Video(crate::t!("非法 CoreMedia chunk 长度: {}", len)));
     }
     let magic = u32_le(&bytes[*off + 4..*off + 8]);
     let payload = &bytes[*off + 8..*off + len];
@@ -592,7 +592,7 @@ fn parse_video_fdsc(bytes: &[u8]) -> Result<Option<VideoFormatDesc>> {
     let mut off = 0usize;
     let (m_magic, m_pay) = read_cm_chunk(bytes, &mut off)?;
     if m_magic != MAGIC_MDIA || m_pay.len() != 4 {
-        return Err(IscrcpyError::Video("fdsc 缺少 mdia".into()));
+        return Err(IscrcpyError::Video(crate::t!("fdsc 缺少 mdia")));
     }
     let media_type = u32_le(m_pay);
     if media_type == MAGIC_SOUN {
@@ -604,41 +604,42 @@ fn parse_video_fdsc(bytes: &[u8]) -> Result<Option<VideoFormatDesc>> {
 
     let (d_magic, d_pay) = read_cm_chunk(bytes, &mut off)?;
     if d_magic != MAGIC_VDIM || d_pay.len() < 8 {
-        return Err(IscrcpyError::Video("fdsc 缺少 vdim".into()));
+        return Err(IscrcpyError::Video(crate::t!("fdsc 缺少 vdim")));
     }
     let width = u32_le(&d_pay[0..4]);
     let height = u32_le(&d_pay[4..8]);
 
     let (c_magic, c_pay) = read_cm_chunk(bytes, &mut off)?;
     if c_magic != MAGIC_CODC || c_pay.len() != 4 {
-        return Err(IscrcpyError::Video("fdsc 缺少 codc".into()));
+        return Err(IscrcpyError::Video(crate::t!("fdsc 缺少 codc")));
     }
     let codc = u32_le(c_pay);
     let codec = match codc {
         MAGIC_AVC1 | MAGIC_AVC3 => VideoCodec::H264,
         MAGIC_HVC1 | MAGIC_HEV1 => VideoCodec::Hevc,
         _ => {
-            return Err(IscrcpyError::Video(format!(
-                "不支持的视频编码 FourCC: 0x{codc:08X}"
+            return Err(IscrcpyError::Video(crate::t!(
+                "不支持的视频编码 FourCC: 0x{}",
+                format!("{codc:08X}")
             )));
         }
     };
 
     let (e_magic, e_pay) = read_cm_chunk(bytes, &mut off)?;
     if e_magic != MAGIC_EXTN {
-        return Err(IscrcpyError::Video("fdsc 缺少 extn".into()));
+        return Err(IscrcpyError::Video(crate::t!("fdsc 缺少 extn")));
     }
 
     let (nalu_length_size, vps, sps, pps) = match codec {
         VideoCodec::H264 => {
             let (nls, s, p) = parse_avcc_from_extn(e_pay).ok_or_else(|| {
-                IscrcpyError::Video("fdsc 无法解析 AVCDecoderConfigurationRecord".into())
+                IscrcpyError::Video(crate::t!("fdsc 无法解析 AVCDecoderConfigurationRecord"))
             })?;
             (nls, Vec::new(), s, p)
         }
         VideoCodec::Hevc => {
             let (nls, v, s, p) = parse_hvcc_from_extn(e_pay).ok_or_else(|| {
-                IscrcpyError::Video("fdsc 无法解析 HEVCDecoderConfigurationRecord".into())
+                IscrcpyError::Video(crate::t!("fdsc 无法解析 HEVCDecoderConfigurationRecord"))
             })?;
             (nls, v, s, p)
         }
@@ -675,7 +676,13 @@ fn parse_audio_fdsc(bytes: &[u8]) -> Result<Option<AudioFormatDesc>> {
             }
             let format_id = u32_le(&pay[8..12]);
             if format_id != MAGIC_LPCM {
-                log::warn!("QuickTime 音频 fdsc 非 LPCM formatID=0x{format_id:08X}");
+                log::warn!(
+                    "{}",
+                    crate::t!(
+                        "QuickTime 音频 fdsc 非 LPCM formatID=0x{}",
+                        format!("{format_id:08X}")
+                    )
+                );
             }
             let channels = u32_le(&pay[28..32]);
             if (1..=8).contains(&channels) {
@@ -693,15 +700,15 @@ fn parse_audio_fdsc(bytes: &[u8]) -> Result<Option<AudioFormatDesc>> {
 /// Parse an `ASYN/EAT!` packet payload (without outer 4-byte length field) into audio PCM.
 pub fn parse_audio_sample_packet(payload: &[u8]) -> Result<ParsedAudioSample> {
     if payload.len() < 24 {
-        return Err(IscrcpyError::Video("EAT 包过短".into()));
+        return Err(IscrcpyError::Video(crate::t!("EAT 包过短")));
     }
     let sample_len = u32_le(&payload[16..20]) as usize;
     if sample_len < 8 || 16 + sample_len > payload.len() {
-        return Err(IscrcpyError::Video(format!("非法 EAT sbuf 长度: {sample_len}")));
+        return Err(IscrcpyError::Video(crate::t!("非法 EAT sbuf 长度: {}", sample_len)));
     }
     let sbuf = &payload[20..16 + sample_len];
     if sbuf.len() < 4 || u32_le(&sbuf[0..4]) != MAGIC_SBUF {
-        return Err(IscrcpyError::Video("EAT 缺少 sbuf 魔数".into()));
+        return Err(IscrcpyError::Video(crate::t!("EAT 缺少 sbuf 魔数")));
     }
 
     let mut off = 4usize;
@@ -774,17 +781,15 @@ fn parse_satt_display_rotation(bytes: &[u8]) -> Option<u32> {
 /// Parse an `ASYN/FEED` packet payload (without the outer 4-byte length field) into a `ParsedVideoSample`.
 pub fn parse_feed_packet(payload: &[u8]) -> Result<ParsedVideoSample> {
     if payload.len() < 24 {
-        return Err(IscrcpyError::Video("FEED 包过短".into()));
+        return Err(IscrcpyError::Video(crate::t!("FEED 包过短")));
     }
     let sample_len = u32_le(&payload[16..20]) as usize;
     if sample_len < 8 || 16 + sample_len > payload.len() {
-        return Err(IscrcpyError::Video(format!(
-            "非法 FEED sbuf 长度: {sample_len}"
-        )));
+        return Err(IscrcpyError::Video(crate::t!("非法 FEED sbuf 长度: {}", sample_len)));
     }
     let sbuf = &payload[20..16 + sample_len];
     if sbuf.len() < 4 || u32_le(&sbuf[0..4]) != MAGIC_SBUF {
-        return Err(IscrcpyError::Video("FEED 缺少 sbuf 魔数".into()));
+        return Err(IscrcpyError::Video(crate::t!("FEED 缺少 sbuf 魔数")));
     }
 
     let mut off = 4usize;
@@ -942,7 +947,7 @@ impl QtSessionProtocol {
 
         match pkt.kind {
             PacketKind::Ping => {
-                log::info!("QuickTime USB: 收到 PING，回发 PING 握手");
+                log::info!("{}", crate::t!("QuickTime USB: 收到 PING，回发 PING 握手"));
                 step.outbound.push(make_ping());
                 self.state = QtState::WaitingForAudioClock;
             }
@@ -954,14 +959,17 @@ impl QtSessionProtocol {
                 match pkt.subtype {
                     SUB_CWPA => {
                         if pkt.payload.len() < 32 {
-                            return Err(IscrcpyError::Video("CWPA 缺少设备音频时钟".into()));
+                            return Err(IscrcpyError::Video(crate::t!("CWPA 缺少设备音频时钟")));
                         }
                         self.device_audio_clock = u64_le(&pkt.payload[24..32]);
                         self.local_audio_clock = self.device_audio_clock.wrapping_add(0x1000);
                         log::info!(
-                            "QuickTime USB: 收到 CWPA，发送 Valeria=true HPD1 ({}x{})",
-                            self.request_width,
-                            self.request_height
+                            "{}",
+                            crate::t!(
+                                "QuickTime USB: 收到 CWPA，发送 Valeria=true HPD1 ({}x{})",
+                                self.request_width,
+                                self.request_height
+                            )
                         );
                         step.outbound
                             .push(make_hpd1_demo(self.request_width, self.request_height));
@@ -979,11 +987,14 @@ impl QtSessionProtocol {
                     }
                     SUB_CVRP => {
                         if pkt.payload.len() < 32 {
-                            return Err(IscrcpyError::Video("CVRP 缺少设备视频时钟".into()));
+                            return Err(IscrcpyError::Video(crate::t!("CVRP 缺少设备视频时钟")));
                         }
                         self.device_video_clock = u64_le(&pkt.payload[24..32]);
                         self.local_video_clock = self.device_video_clock.wrapping_add(0x1000AF);
-                        log::info!("QuickTime USB: 收到 CVRP，发送 NEED 启动实时视频流");
+                        log::info!(
+                            "{}",
+                            crate::t!("QuickTime USB: 收到 CVRP，发送 NEED 启动实时视频流")
+                        );
                         step.outbound.push(make_need(self.device_video_clock));
                         step.outbound
                             .push(make_clock_reply(corr, self.local_video_clock));
@@ -1027,7 +1038,7 @@ impl QtSessionProtocol {
                             }
                         }
                         Err(e) => {
-                            log::warn!("QuickTime FEED 解析失败: {e}");
+                            log::warn!("{}", crate::t!("QuickTime FEED 解析失败: {}", e));
                         }
                     }
                     if !tearing_down && self.device_video_clock != 0 {
@@ -1043,7 +1054,10 @@ impl QtSessionProtocol {
                                     step.audio_sample = Some(sample);
                                 }
                             }
-                            Err(e) => log::warn!("QuickTime EAT 解析失败: {e}"),
+                            Err(e) => log::warn!(
+                                "{}",
+                                crate::t!("QuickTime EAT 解析失败: {}", e)
+                            ),
                         }
                     }
                 }
@@ -1112,12 +1126,9 @@ pub struct ActivatedQuickTimeUsb {
 /// bulk interface.
 pub fn activate_and_open_quicktime(serial: &str) -> Result<ActivatedQuickTimeUsb> {
     if !is_filter_ready(Some(serial)) {
-        return Err(IscrcpyError::Video(
-            "尚未为当前 iOS 设备安装 libusb-win32 逐设备 USB 滤镜驱动（QuickTime 纯 USB 投屏前置条件）。\n\
-             请在管理员 PowerShell 中一次性运行：\n\
-             iscrcpy driver install（或 powershell -ExecutionPolicy Bypass -File scripts\\install-usb-filter.ps1）"
-                .into(),
-        ));
+        return Err(IscrcpyError::Video(crate::t!(
+            "尚未为当前 iOS 设备安装 libusb-win32 逐设备 USB 滤镜驱动（QuickTime 纯 USB 投屏前置条件）。\n请在管理员 PowerShell 中一次性运行：\niscrcpy driver install（或 powershell -ExecutionPolicy Bypass -File scripts\\install-usb-filter.ps1）"
+        )));
     }
 
     let before = probe_apple_device(serial)?;
@@ -1127,9 +1138,12 @@ pub fn activate_and_open_quicktime(serial: &str) -> Result<ActivatedQuickTimeUsb
         // A stale QuickTime config left behind by a killed process won't send PING until reset.
         // Restore cleanly first so we get a fresh PING handshake!
         log::info!(
-            "检测到设备 {} 已处于遗留 QuickTime 配置 {}，先隔离恢复再重新激活以获取全新会话...",
-            before.serial,
-            before.active_configuration
+            "{}",
+            crate::t!(
+                "检测到设备 {} 已处于遗留 QuickTime 配置 {}，先隔离恢复再重新激活以获取全新会话...",
+                before.serial,
+                before.active_configuration
+            )
         );
         let _ = run_isolated_config_switch(false, &before.serial, before.active_configuration);
         std::thread::sleep(Duration::from_millis(500));
@@ -1163,7 +1177,10 @@ pub fn activate_and_open_quicktime(serial: &str) -> Result<ActivatedQuickTimeUsb
 /// handles (`0x2A` QuickTime AND `0xFE` USBMux) have been dropped!
 pub fn restore_normal_usb_config(serial: &str, quicktime_config: u8) {
     if let Err(e) = run_isolated_config_switch(false, serial, quicktime_config) {
-        log::warn!("恢复普通 Apple USB 配置时出现提示（设备若已在普通配置可忽略）: {e}");
+        log::warn!(
+            "{}",
+            crate::t!("恢复普通 Apple USB 配置时出现提示（设备若已在普通配置可忽略）: {}", e)
+        );
     }
 }
 
@@ -1242,9 +1259,12 @@ impl DecodeQueue {
                 st.recovering = true;
             }
             log::warn!(
-                "QuickTime 解码队列过载，丢弃 {} 帧/{} 字节并等待下一个关键帧重建解码器",
-                dropped,
-                dropped_bytes
+                "{}",
+                crate::t!(
+                    "QuickTime 解码队列过载，丢弃 {} 帧/{} 字节并等待下一个关键帧重建解码器",
+                    dropped,
+                    dropped_bytes
+                )
             );
             self.cv.notify_one();
             return;
@@ -1370,13 +1390,16 @@ pub async fn run_quicktime_stream(
                     if active_fmt.as_ref() != Some(&job.format) {
                         if let Some(prev) = active_fmt.as_ref() {
                             log::info!(
-                                "QuickTime 视频格式变化: {:?} {}x{} -> {:?} {}x{}",
-                                prev.codec,
-                                prev.width,
-                                prev.height,
-                                job.format.codec,
-                                job.format.width,
-                                job.format.height
+                                "{}",
+                                crate::t!(
+                                    "QuickTime 视频格式变化: {} {}x{} -> {} {}x{}",
+                                    format!("{:?}", prev.codec),
+                                    prev.width,
+                                    prev.height,
+                                    format!("{:?}", job.format.codec),
+                                    job.format.width,
+                                    job.format.height
+                                )
                             );
                         }
                         decoder = None;
@@ -1387,8 +1410,11 @@ pub async fn run_quicktime_stream(
                         last_logged_rotation = Some(job.display_rotation_turns);
                         if job.display_rotation_turns != 0 {
                             log::info!(
-                                "QuickTime 画面方向附件: 顺时针旋转 {} × 90°",
-                                job.display_rotation_turns
+                                "{}",
+                                crate::t!(
+                                    "QuickTime 画面方向附件: 顺时针旋转 {} × 90°",
+                                    job.display_rotation_turns
+                                )
                             );
                         }
                     }
@@ -1421,10 +1447,13 @@ pub async fn run_quicktime_stream(
                                 match VideoDecoder::new_with_hint(job.format.codec, hint) {
                                     Ok(d) => {
                                         log::info!(
-                                            "QuickTime USB 解码器就绪: {:?} {}x{}",
-                                            job.format.codec,
-                                            job.format.width,
-                                            job.format.height
+                                            "{}",
+                                            crate::t!(
+                                                "QuickTime USB 解码器就绪: {} {}x{}",
+                                                format!("{:?}", job.format.codec),
+                                                job.format.width,
+                                                job.format.height
+                                            )
                                         );
                                         decoder = Some(d);
                                         active_fmt = Some(job.format.clone());
@@ -1436,7 +1465,10 @@ pub async fn run_quicktime_stream(
                                         ));
                                     }
                                     Err(e) => {
-                                        log::error!("初始化 Media Foundation 解码器失败: {e}");
+                                        log::error!(
+                                            "{}",
+                                            crate::t!("初始化 Media Foundation 解码器失败: {}", e)
+                                        );
                                         last_init_failure = Some(Instant::now());
                                         continue;
                                     }
@@ -1495,10 +1527,13 @@ pub async fn run_quicktime_stream(
                                         )
                                     {
                                         log::warn!(
-                                            "无法旋转 NV12 帧 ({}x{}, stride={})，保持原始朝向",
-                                            frame.width,
-                                            frame.height,
-                                            frame.stride
+                                            "{}",
+                                            crate::t!(
+                                                "无法旋转 NV12 帧 ({}x{}, stride={})，保持原始朝向",
+                                                frame.width,
+                                                frame.height,
+                                                frame.stride
+                                            )
                                         );
                                     }
                                     mb_dec.publish(frame);
@@ -1506,7 +1541,11 @@ pub async fn run_quicktime_stream(
                             }
                             Err(e) => {
                                 log::warn!(
-                                    "QuickTime 帧解码错误，丢弃旧解码器并等待下个关键帧恢复: {e}"
+                                    "{}",
+                                    crate::t!(
+                                        "QuickTime 帧解码错误，丢弃旧解码器并等待下个关键帧恢复: {}",
+                                        e
+                                    )
                                 );
                                 decoder = None;
                                 active_fmt = None;
@@ -1519,11 +1558,11 @@ pub async fn run_quicktime_stream(
                 }
             }));
             if result.is_err() {
-                log::error!("QuickTime 解码线程异常退出");
+                log::error!("{}", crate::t!("QuickTime 解码线程异常退出"));
                 mb_dec.set_backend_name("QuickTime USB 解码异常");
             }
         })
-        .map_err(|e| IscrcpyError::Video(format!("创建 QuickTime 解码线程失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("创建 QuickTime 解码线程失败: {}", e)))?;
 
     // Run blocking USB read/handshake loop on a dedicated OS thread
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1567,10 +1606,9 @@ pub async fn run_quicktime_stream(
                             log::debug!("QuickTime 主动 PING 发送提示: {e}");
                         }
                     } else if now >= ping_deadline {
-                        return Err(IscrcpyError::Video(
+                        return Err(IscrcpyError::Video(crate::t!(
                             "QuickTime USB 端点已打开但设备 10 秒内未返回 PING（请确认 iPad/iPhone 已解锁亮屏）"
-                                .into(),
-                        ));
+                        )));
                     }
                 } else if proto.state == QtState::Negotiating
                     && !proto.request_audio
@@ -1582,7 +1620,10 @@ pub async fn run_quicktime_stream(
                         {
                             audio_fallback_sent = true;
                             proto.request_audio = true;
-                            log::info!("QuickTime USB: 2s 未收到 CVRP，补发 HPA1 音频协商...");
+                            log::info!(
+                                "{}",
+                                crate::t!("QuickTime USB: 2s 未收到 CVRP，补发 HPA1 音频协商...")
+                            );
                             let _ = usb.bulk_write(&make_hpa1(proto.device_audio_clock), 1000);
                         }
                     }
@@ -1600,8 +1641,11 @@ pub async fn run_quicktime_stream(
                             .unwrap_or(true)
                         {
                             log::warn!(
-                                "QuickTime USB 已 {:.1} 秒未收到设备视频数据，正在重发 NEED 等待恢复",
-                                last_rx.elapsed().as_secs_f32()
+                                "{}",
+                                crate::t!(
+                                    "QuickTime USB 已 {} 秒未收到设备视频数据，正在重发 NEED 等待恢复",
+                                    format!("{:.1}", last_rx.elapsed().as_secs_f32())
+                                )
                             );
                             last_stall_warn = Some(Instant::now());
                         }
@@ -1623,7 +1667,12 @@ pub async fn run_quicktime_stream(
                         Err(e) => {
                             write_failures += 1;
                             log::warn!(
-                                "QuickTime 协议回复写入失败 ({write_failures}/10)，将继续读取后重试: {e}"
+                                "{}",
+                                crate::t!(
+                                    "QuickTime 协议回复写入失败 ({}/10)，将继续读取后重试: {}",
+                                    write_failures,
+                                    e
+                                )
                             );
                             if write_failures >= 10 {
                                 return Err(e);
@@ -1689,7 +1738,7 @@ pub async fn run_quicktime_stream(
         }
 
         // Clean QuickTime protocol teardown BEFORE dropping `usb` handle!
-        log::info!("正在优雅关闭 QuickTime USB 会话 (HPA0/HPD0)...");
+        log::info!("{}", crate::t!("正在优雅关闭 QuickTime USB 会话 (HPA0/HPD0)..."));
         let expected_rels = if proto.request_audio { 2 } else { 1 };
         for msg in proto.stop_messages() {
             let _ = usb.bulk_write(&msg, 500);
@@ -1731,7 +1780,7 @@ pub async fn run_quicktime_stream(
 
     match usb_result {
         Ok(res) => res,
-        Err(e) => Err(IscrcpyError::Video(format!("QuickTime USB 线程异常: {e}"))),
+        Err(e) => Err(IscrcpyError::Video(crate::t!("QuickTime USB 线程异常: {}", e))),
     }
 }
 

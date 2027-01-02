@@ -61,10 +61,10 @@ pub fn start_gamepad(
         .spawn(move || {
             let res = poll_loop(handle, cfg, stop_thread, tx);
             if let Err(e) = res {
-                log::warn!("XInput 手柄线程退出: {e}");
+                log::warn!("{}", crate::t!("XInput 手柄线程退出: {}", e));
             }
         })
-        .map_err(|e| format!("启动 XInput 线程失败: {e}"))?;
+        .map_err(|e| crate::t!("启动 XInput 线程失败: {}", e))?;
     match rx.recv_timeout(Duration::from_secs(1)) {
         Ok(Ok(())) => Ok(GamepadHandle {
             stop,
@@ -78,7 +78,7 @@ pub fn start_gamepad(
         Err(_) => {
             stop.store(true, Ordering::SeqCst);
             let _ = thread.join();
-            Err("XInput 初始化超时".into())
+            Err(crate::t!("XInput 初始化超时"))
         }
     }
 }
@@ -157,8 +157,8 @@ mod win {
         init_tx: std::sync::mpsc::Sender<Result<(), String>>,
     ) -> Result<(), String> {
         let Some(xinput) = load_xinput() else {
-            let _ = init_tx.send(Err("未找到 XInput 运行时（xinput1_4.dll 等）".into()));
-            return Err("未找到 XInput 运行时".into());
+            let _ = init_tx.send(Err(crate::t!("未找到 XInput 运行时（xinput1_4.dll 等）")));
+            return Err(crate::t!("未找到 XInput 运行时"));
         };
         let _ = init_tx.send(Ok(()));
         let mut prev_buttons: u16 = 0;
@@ -288,7 +288,7 @@ fn poll_loop(
     _stop: Arc<AtomicBool>,
     init_tx: std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
-    let msg = "XInput 手柄映射仅支持 Windows".to_string();
+    let msg = crate::t!("XInput 手柄映射仅支持 Windows");
     let _ = init_tx.send(Err(msg.clone()));
     Err(msg)
 }

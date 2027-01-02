@@ -3,6 +3,7 @@
 
 #![cfg(windows)]
 
+use iscrcpy_core::t;
 use iscrcpy_core::video::{DecodedFrame, PixelFormat};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -188,10 +189,10 @@ fn compile_shader(entry: &str, target: &str) -> Result<ID3DBlob, String> {
                     String::from_utf8_lossy(s).into_owned()
                 })
                 .unwrap_or_default();
-            return Err(format!("D3DCompile({entry}) 失败: {e} {msg}"));
+            return Err(t!("D3DCompile({}) 失败: {} {}", entry, e, msg));
         }
     }
-    blob.ok_or_else(|| format!("D3DCompile({entry}) 未返回字节码"))
+    blob.ok_or_else(|| t!("D3DCompile({}) 未返回字节码", entry))
 }
 
 impl D3D11Renderer {
@@ -241,7 +242,7 @@ impl D3D11Renderer {
                 None,
                 Some(&mut ctx),
             )
-            .map_err(|e| format!("D3D11CreateDeviceAndSwapChain 失败: {e}"))?;
+            .map_err(|e| t!("D3D11CreateDeviceAndSwapChain 失败: {}", e))?;
         }
 
         let device = device.ok_or("D3D11 device is null")?;

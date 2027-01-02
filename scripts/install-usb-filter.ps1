@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
 .SYNOPSIS
   为指定 Apple 移动设备安装一次性 libusb-win32 逐设备 UpperFilter 滤镜驱动，
@@ -17,6 +17,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# UI language: inherited from the parent iscrcpy process via ISCRCPY_LANG (zh / en)
+$script:uiLang = "zh"
+if ($env:ISCRCPY_LANG -and ($env:ISCRCPY_LANG -notlike "zh*")) { $script:uiLang = "en" }
+function T {
+    param([string]$zh, [string]$en)
+    if ($script:uiLang -eq "zh") { return $zh } else { return $en }
+}
 
 function Write-InstallLog {
     param(
@@ -45,7 +53,7 @@ function Write-InstallLog {
 # 1. Check Administrator elevation
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-InstallLog "[iScrcpy] 需要管理员权限安装逐设备 USB 滤镜驱动，正在请求 UAC 提权..." "Yellow"
+    Write-InstallLog "[iScrcpy] $(T '需要管理员权限安装逐设备 USB 滤镜驱动，正在请求 UAC 提权...' 'Administrator rights are required to install the per-device USB filter driver; requesting UAC elevation...')" "Yellow"
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"")
     if ($InstanceId) { $argList += @("-InstanceId", "`"$InstanceId`"") }
     if ($Serial) { $argList += @("-Serial", "`"$Serial`"") }
@@ -55,10 +63,10 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
         exit $proc.ExitCode
     } catch [System.ComponentModel.Win32Exception] {
         if ($_.Exception.NativeErrorCode -eq 1223) {
-            Write-InstallLog "[iScrcpy] 已取消管理员权限（UAC）授权。" "Yellow"
+            Write-InstallLog "[iScrcpy] $(T '已取消管理员权限（UAC）授权。' 'Administrator (UAC) authorization cancelled.')" "Yellow"
             exit 1223
         }
-        Write-InstallLog "[iScrcpy] 请求管理员权限失败: $($_.Exception.Message)" "Red"
+        Write-InstallLog "[iScrcpy] $(T '请求管理员权限失败' 'Failed to request administrator rights'): $($_.Exception.Message)" "Red"
         exit 1
     }
 }
@@ -74,15 +82,15 @@ try {
         "x86\libusb0_x86.dll"      = "00CACA07869B19D10B370552AC7CC2F6F2EE246FC15DB11650F6CD3F4EF9B666"
     }
 
-    Write-InstallLog "[iScrcpy] 正在校验 libusb-win32 1.2.6.0 驱动文件完整性..."
+    Write-InstallLog "[iScrcpy] $(T '正在校验 libusb-win32 1.2.6.0 驱动文件完整性...' 'Verifying integrity of libusb-win32 1.2.6.0 driver files...')"
     foreach ($rel in $ExpectedHashes.Keys) {
         $full = Join-Path $AssetRoot $rel
         if (-not (Test-Path $full)) {
-            throw "缺少驱动文件: $full"
+            throw "$(T '缺少驱动文件' 'Missing driver file'): $full"
         }
         $actual = (Get-FileHash -Algorithm SHA256 -Path $full).Hash.ToUpperInvariant()
         if ($actual -ne $ExpectedHashes[$rel]) {
-            throw "驱动文件 SHA-256 校验失败: $rel (actual=$actual)"
+            throw "$(T '驱动文件 SHA-256 校验失败' 'Driver file SHA-256 verification failed'): $rel (actual=$actual)"
         }
     }
 
@@ -105,22 +113,22 @@ try {
     }
 
     if (-not $target) {
-        throw "未检测到已连接的 Apple USB 复合父设备（USB\VID_05AC&PID_XXXX\<SERIAL>）。请确认 iPad/iPhone 已通过 USB 连接并解锁。"
+        throw "$(T '未检测到已连接的 Apple USB 复合父设备（USB\VID_05AC&PID_XXXX\<SERIAL>）。请确认 iPad/iPhone 已通过 USB 连接并解锁。' 'No connected Apple USB composite parent device detected (USB\VID_05AC&PID_XXXX\<SERIAL>). Make sure the iPad/iPhone is connected over USB and unlocked.')"
     }
 
     $targetId = $target.InstanceId
-    Write-InstallLog "[iScrcpy] 目标设备: $($target.FriendlyName) [$targetId]" "Cyan"
+    Write-InstallLog "[iScrcpy] $(T '目标设备' 'Target device'): $($target.FriendlyName) [$targetId]" "Cyan"
 
     # Verify service is usbccgp (composite parent)
     $svcProp = Get-PnpDeviceProperty -InstanceId $targetId -KeyName 'DEVPKEY_Device_Service' -ErrorAction SilentlyContinue
     if ($svcProp -and $svcProp.Data -and ($svcProp.Data -ine 'usbccgp')) {
-        Write-InstallLog "[iScrcpy] 警告：当前父设备驱动服务为 '$($svcProp.Data)'（非标准 usbccgp），仍继续挂载 UpperFilter。" "Yellow"
+        Write-InstallLog "[iScrcpy] $(T '警告：当前父设备驱动服务为' 'Warning: the current parent device driver service is') '$($svcProp.Data)' ($(T '非标准 usbccgp' 'not the standard usbccgp')), $(T '仍继续挂载 UpperFilter。' 'still attaching the UpperFilter.')" "Yellow"
     }
 
     # 3. Record existing UpperFilters
     $regPath = "HKLM:\SYSTEM\CurrentControlSet\Enum\$targetId"
     $existingFilters = (Get-ItemProperty -Path $regPath -Name "UpperFilters" -ErrorAction SilentlyContinue).UpperFilters
-    Write-InstallLog "[iScrcpy] 安装前 UpperFilters: $(if ($existingFilters) { $existingFilters -join ', ' } else { '<空>' })"
+    Write-InstallLog "[iScrcpy] $(T '安装前 UpperFilters' 'UpperFilters before install'): $(if ($existingFilters) { $existingFilters -join ', ' } else { T '<空>' '<empty>' })"
 
     # 4. Deploy system files atomically if missing or different
     $sys32 = [Environment]::GetFolderPath("System")
@@ -141,9 +149,9 @@ try {
         }
         if ($needCopy) {
             Copy-Item -Path $item.Src -Destination $item.Dst -Force
-            Write-InstallLog "[iScrcpy] 已部署系统文件: $($item.Dst)"
+            Write-InstallLog "[iScrcpy] $(T '已部署系统文件' 'Deployed system file'): $($item.Dst)"
         } else {
-            Write-InstallLog "[iScrcpy] 系统文件已就绪且校验一致: $($item.Dst)"
+            Write-InstallLog "[iScrcpy] $(T '系统文件已就绪且校验一致' 'System file already in place and verified'): $($item.Dst)"
         }
     }
 
@@ -157,7 +165,7 @@ try {
     function Get-DeviceStackSummary {
         param([string]$DevId)
         $prop = Get-PnpDeviceProperty -InstanceId $DevId -KeyName 'DEVPKEY_Device_Stack' -ErrorAction SilentlyContinue
-        if (-not $prop -or -not $prop.Data) { return "<未知>" }
+        if (-not $prop -or -not $prop.Data) { return (T "<未知>" "<unknown>") }
         return (@($prop.Data) -join ' -> ')
     }
 
@@ -169,7 +177,7 @@ try {
 
     try {
         if ($amdsWasRunning) {
-            Write-InstallLog "[iScrcpy] 正在临时暂停 $amdsName 以释放 USB 子接口句柄（避免设备重启被否决）..."
+            Write-InstallLog "[iScrcpy] $(T '正在临时暂停' 'Temporarily stopping') $amdsName $(T '以释放 USB 子接口句柄（避免设备重启被否决）...' 'to release USB sub-interface handles (avoid the device restart being vetoed)...')"
             try {
                 Stop-Service -Name $amdsName -Force -ErrorAction Stop
                 for ($w = 0; $w -lt 20; $w++) {
@@ -178,43 +186,43 @@ try {
                     Start-Sleep -Milliseconds 300
                 }
             } catch {
-                Write-InstallLog "[iScrcpy] 警告：暂停 $amdsName 时出现提示: $($_.Exception.Message)" "Yellow"
+                Write-InstallLog "[iScrcpy] $(T '警告：暂停' 'Warning while stopping') $amdsName`: $($_.Exception.Message)" "Yellow"
             }
         }
 
         # Install exact per-device upper filter via install-filter.exe
         $filterExe = Join-Path $AssetRoot "amd64\install-filter.exe"
-        Write-InstallLog "[iScrcpy] 正在为目标设备注册逐设备滤镜: install-filter.exe i -di=$targetId"
+        Write-InstallLog "[iScrcpy] $(T '正在为目标设备注册逐设备滤镜' 'Registering the per-device filter for the target device'): install-filter.exe i -di=$targetId"
         $out = & $filterExe "i" "-di=$targetId" 2>&1
         $rc = $LASTEXITCODE
         if ($out) {
             $out | ForEach-Object { Write-InstallLog "  $_" }
         }
         if ($rc -ne 0) {
-            throw "install-filter.exe 执行失败，退出码: $rc"
+            throw "$(T 'install-filter.exe 执行失败，退出码' 'install-filter.exe failed, exit code'): $rc"
         }
 
         # 6. Verify libusb0 service + UpperFilters
         if (-not (Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\libusb0")) {
-            throw "校验失败：未检测到 libusb0 系统驱动服务注册项"
+            throw "$(T '校验失败：未检测到 libusb0 系统驱动服务注册项' 'Verification failed: libusb0 system driver service registry entry not found')"
         }
         $afterFilters = (Get-ItemProperty -Path $regPath -Name "UpperFilters" -ErrorAction SilentlyContinue).UpperFilters
-        Write-InstallLog "[iScrcpy] 安装后 UpperFilters: $($afterFilters -join ', ')"
+        Write-InstallLog "[iScrcpy] $(T '安装后 UpperFilters' 'UpperFilters after install'): $($afterFilters -join ', ')"
         if (-not ($afterFilters -contains "libusb0")) {
-            throw "校验失败：注册表 UpperFilters 未包含 libusb0"
+            throw "$(T '校验失败：注册表 UpperFilters 未包含 libusb0' 'Verification failed: registry UpperFilters does not contain libusb0')"
         }
 
         # Check whether \Driver\libusb0 is already live in DEVPKEY_Device_Stack; if not, restart node cleanly
         Start-Sleep -Milliseconds 600
         $liveInStack = Test-LibUsb0InDeviceStack -DevId $targetId
         if (-not $liveInStack) {
-            Write-InstallLog "[iScrcpy] 正在刷新该 USB 设备节点以立即加载 \Driver\libusb0..."
+            Write-InstallLog "[iScrcpy] $(T '正在刷新该 USB 设备节点以立即加载 \Driver\libusb0...' 'Refreshing the USB device node to load \Driver\libusb0 immediately...')"
             $pnpOut = & pnputil.exe /restart-device "$targetId" 2>&1
             $pnpRc = $LASTEXITCODE
             if ($pnpOut) {
                 $pnpOut | ForEach-Object { Write-InstallLog "  $_" }
             }
-            Write-InstallLog "[iScrcpy] pnputil /restart-device 退出码: $pnpRc"
+            Write-InstallLog "[iScrcpy] pnputil /restart-device $(T '退出码' 'exit code'): $pnpRc"
 
             for ($i = 0; $i -lt 16; $i++) {
                 Start-Sleep -Milliseconds 500
@@ -228,7 +236,7 @@ try {
 
         # Fallback: Disable + Enable PnP device if pnputil did not reload the stack
         if (-not $liveInStack) {
-            Write-InstallLog "[iScrcpy] 尝试通过禁用/启用设备节点强制重载驱动栈..." "Yellow"
+            Write-InstallLog "[iScrcpy] $(T '尝试通过禁用/启用设备节点强制重载驱动栈...' 'Trying to force-reload the driver stack by disabling/enabling the device node...')" "Yellow"
             try {
                 Disable-PnpDevice -InstanceId $targetId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
                 Start-Sleep -Milliseconds 800
@@ -242,21 +250,21 @@ try {
                     }
                 }
             } catch {
-                Write-InstallLog "[iScrcpy] 禁用/启用设备节点提示: $($_.Exception.Message)" "Yellow"
+                Write-InstallLog "[iScrcpy] $(T '禁用/启用设备节点提示' 'Disable/enable device node notice'): $($_.Exception.Message)" "Yellow"
             }
         }
 
         $stackText = Get-DeviceStackSummary -DevId $targetId
-        Write-InstallLog "[iScrcpy] 当前实时驱动栈: $stackText"
+        Write-InstallLog "[iScrcpy] $(T '当前实时驱动栈' 'Current live driver stack'): $stackText"
 
         if ($liveInStack) {
-            Write-InstallLog "[iScrcpy] ✅ 逐设备 USB 滤镜驱动安装完成并已实时载入内核驱动栈！无需拔插，即将自动继续启动投屏。" "Green"
+            Write-InstallLog "[iScrcpy] $(T '✅ 逐设备 USB 滤镜驱动安装完成并已实时载入内核驱动栈！无需拔插，即将自动继续启动投屏。' '✅ Per-device USB filter driver installed and loaded in the live kernel driver stack! No replug needed; continuing into mirroring.')" "Green"
         } else {
-            Write-InstallLog "[iScrcpy] 警告：滤镜已写入注册表，但驱动栈尚未刷新（可能被其它程序占用）；重新拔插一次数据线即可生效。" "Yellow"
+            Write-InstallLog "[iScrcpy] $(T '警告：滤镜已写入注册表，但驱动栈尚未刷新（可能被其它程序占用）；重新拔插一次数据线即可生效。' 'Warning: the filter was written to the registry, but the driver stack has not been refreshed (possibly held by another program); replug the cable once and it will take effect.')" "Yellow"
         }
     } finally {
         if ($amdsWasRunning) {
-            Write-InstallLog "[iScrcpy] 正在恢复 $amdsName..."
+            Write-InstallLog "[iScrcpy] $(T '正在恢复' 'Restarting') $amdsName..."
             try {
                 Start-Service -Name $amdsName -ErrorAction SilentlyContinue
                 for ($w = 0; $w -lt 25; $w++) {
@@ -266,12 +274,12 @@ try {
                 }
                 Start-Sleep -Milliseconds 800
             } catch {
-                Write-InstallLog "[iScrcpy] 警告：恢复 $amdsName 失败: $($_.Exception.Message)" "Yellow"
+                Write-InstallLog "[iScrcpy] $(T '警告：恢复' 'Warning: failed to restart') $amdsName`: $($_.Exception.Message)" "Yellow"
             }
         }
     }
     exit 0
 } catch {
-    Write-InstallLog "[iScrcpy] ❌ 驱动安装失败: $($_.Exception.Message)" "Red"
+    Write-InstallLog "[iScrcpy] $(T '❌ 驱动安装失败' '❌ Driver installation failed'): $($_.Exception.Message)" "Red"
     exit 1
 }

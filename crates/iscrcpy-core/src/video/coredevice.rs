@@ -48,13 +48,13 @@ pub async fn run_coredevice_display_stream(
         .handshake
         .services
         .get("com.apple.coredevice.displayservice")
-        .ok_or_else(|| IscrcpyError::Video("设备未暴露 displayservice".into()))?
+        .ok_or_else(|| IscrcpyError::Video(crate::t!("设备未暴露 displayservice")))?
         .port;
     let stream = tunnel
         .adapter
         .connect(svc_port)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("连接 displayservice 端口失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("连接 displayservice 端口失败: {}", e)))?;
     let core_client = idevice::services::core_device::CoreDeviceServiceClient::new(stream).await?;
     let mut display = DisplayServiceClient::new(core_client);
 
@@ -62,12 +62,12 @@ pub async fn run_coredevice_display_stream(
         .adapter
         .bind_udp(0)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("绑定用户态音频 UDP 端口失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("绑定用户态音频 UDP 端口失败: {}", e)))?;
     let video_udp = tunnel
         .adapter
         .bind_udp(0)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("绑定用户态视频 UDP 端口失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("绑定用户态视频 UDP 端口失败: {}", e)))?;
 
     let client_ip = tunnel.tunnel_info.client_address.clone();
     let server_ip = tunnel.tunnel_info.server_address.clone();
@@ -102,7 +102,7 @@ pub async fn run_coredevice_display_stream(
     display
         .start_media_stream(audio_params)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("启动 CoreDevice 音频协商失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("启动 CoreDevice 音频协商失败: {}", e)))?;
 
     let video_offer = build_screen_video_offer(
         &uuid::Uuid::new_v4().to_string().to_uppercase(),
@@ -122,7 +122,7 @@ pub async fn run_coredevice_display_stream(
     let resp = display
         .start_media_stream(video_params)
         .await
-        .map_err(|e| IscrcpyError::Video(format!("启动 CoreDevice HEVC 视频流失败: {e}")))?;
+        .map_err(|e| IscrcpyError::Video(crate::t!("启动 CoreDevice HEVC 视频流失败: {}", e)))?;
 
     let mut remote_port = resp
         .as_dictionary()
@@ -135,7 +135,12 @@ pub async fn run_coredevice_display_stream(
 
     mailbox.set_backend_name("CoreDevice DisplayStream (USB HEVC)");
     log::info!(
-        "CoreDevice DisplayStream 已就绪 (UDP local={video_port}, remote={remote_port:?})"
+        "{}",
+        crate::t!(
+            "CoreDevice DisplayStream 已就绪 (UDP local={}, remote={})",
+            video_port,
+            format!("{remote_port:?}")
+        )
     );
 
     let mut decoder = VideoDecoder::new(VideoCodec::Hevc)?;

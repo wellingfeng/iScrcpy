@@ -138,23 +138,22 @@ impl FilterDriverStatus {
     pub fn missing_reasons(&self) -> Vec<String> {
         let mut reasons = Vec::new();
         if !self.libusb0_dll_present {
-            reasons.push("缺少系统运行库 System32\\libusb0.dll".into());
+            reasons.push(crate::t!("缺少系统运行库 System32\\libusb0.dll"));
         }
         if !self.libusb0_sys_present {
-            reasons.push("缺少内核滤镜驱动 System32\\drivers\\libusb0.sys".into());
+            reasons.push(crate::t!("缺少内核滤镜驱动 System32\\drivers\\libusb0.sys"));
         }
         if !self.libusb0_service_present {
-            reasons.push("尚未注册 libusb0 系统驱动服务".into());
+            reasons.push(crate::t!("尚未注册 libusb0 系统驱动服务"));
         }
         if self.apple_parent_instance_id.is_none() {
-            reasons.push("未检测到 Apple USB 复合父设备记录".into());
+            reasons.push(crate::t!("未检测到 Apple USB 复合父设备记录"));
         } else if !self.filter_attached {
-            reasons.push("当前 Apple USB 设备尚未挂载逐设备 libusb0 UpperFilter".into());
+            reasons.push(crate::t!("当前 Apple USB 设备尚未挂载逐设备 libusb0 UpperFilter"));
         } else if self.apple_parent_present && !self.filter_live_in_stack {
-            reasons.push(
+            reasons.push(crate::t!(
                 "已注册 libusb0 UpperFilter，但尚未载入当前 USB 实时驱动栈（需要暂停 Apple 服务并刷新设备节点使其生效）"
-                    .into(),
-            );
+            ));
         }
         reasons
     }
@@ -350,7 +349,7 @@ mod win_api {
         let p = unsafe { GetProcAddress(module, PCSTR(name.as_ptr())) };
         match p {
             Some(f) => Ok(unsafe { std::mem::transmute_copy::<_, T>(&f) }),
-            None => Err(format!(
+            None => Err(crate::t!(
                 "libusb0.dll 缺少导出函数 {}",
                 String::from_utf8_lossy(name).trim_end_matches('\0')
             )),
@@ -378,9 +377,9 @@ mod win_api {
                 .collect();
             let module = LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
                 .map_err(|e| {
-                    format!(
-                        "未检测到系统级 libusb0.dll（尚未安装逐设备 USB 滤镜驱动）: {e}\n\
-                         请运行 iscrcpy driver install 或直接启动 iscrcpy.exe 按提示自动安装"
+                    crate::t!(
+                        "未检测到系统级 libusb0.dll（尚未安装逐设备 USB 滤镜驱动）: {}\n请运行 iscrcpy driver install 或直接启动 iscrcpy.exe 按提示自动安装",
+                        e
                     )
                 })
                 .map_err(IscrcpyError::Video)?;
@@ -1067,13 +1066,13 @@ mod win_handles {
         target_serial: &str,
     ) -> Result<(*mut UsbDevice, *mut UsbDevHandle, AppleUsbIdentity)> {
         if unsafe { (api.usb_find_busses)() } < 0 {
-            return Err(IscrcpyError::Video(format!(
+            return Err(IscrcpyError::Video(crate::t!(
                 "usb_find_busses 失败: {}",
                 strerror(api)
             )));
         }
         if unsafe { (api.usb_find_devices)() } < 0 {
-            return Err(IscrcpyError::Video(format!(
+            return Err(IscrcpyError::Video(crate::t!(
                 "usb_find_devices 失败: {}",
                 strerror(api)
             )));
@@ -1159,7 +1158,7 @@ mod win_handles {
             bus = unsafe { std::ptr::addr_of!((*bus).next).read_unaligned() };
         }
 
-        Err(IscrcpyError::Video(format!(
+        Err(IscrcpyError::Video(crate::t!(
             "libusb0 未找到目标 Apple 设备（serial={}）。请确认已为该设备安装 libusb-win32 逐设备滤镜并已生效。",
             if target_serial.is_empty() { "<auto>" } else { target_serial }
         )))
@@ -1168,7 +1167,9 @@ mod win_handles {
     /// Inspect an exact Apple USB device's current configuration state (used explicitly at session start).
     pub fn probe_apple_device(target_serial: &str) -> Result<AppleUsbIdentity> {
         let api = api()?;
-        let _guard = API_LOCK.write().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+        let _guard = API_LOCK
+            .write()
+            .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
         let (_dev, handle, id) = unsafe { refresh_and_find_locked(api, target_serial)? };
         unsafe {
             let _ = (api.usb_close)(handle);
@@ -1194,8 +1195,9 @@ mod win_handles {
             allow_set_config_once: bool,
         ) -> Result<Self> {
             let api = api()?;
-            let _guard =
-                API_LOCK.write().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+            let _guard = API_LOCK
+                .write()
+                .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
             // Retry briefly after isolated `usb-switch activate` so transient PnP re-enumeration
             // settling never triggers a spurious "device not found".
             let find_deadline = Instant::now() + Duration::from_secs(6);
@@ -1240,9 +1242,11 @@ mod win_handles {
                 unsafe {
                     let _ = (api.usb_close)(handle);
                 }
-                return Err(IscrcpyError::Video(format!(
+                return Err(IscrcpyError::Video(crate::t!(
                     "设备 {} 未暴露 QuickTime (0x2A) 接口 (active_cfg={}, cfgs={})",
-                    id.serial, id.active_configuration, id.configuration_count
+                    id.serial,
+                    id.active_configuration,
+                    id.configuration_count
                 )));
             }
 
@@ -1256,9 +1260,12 @@ mod win_handles {
                     && detail.contains("invalid configuration 0")
                 {
                     log::info!(
-                        "libusb0 管道表未初始化，执行一次 usb_set_configuration({}) 后重新 claim 接口 {}",
-                        ep.configuration,
-                        ep.interface_number
+                        "{}",
+                        crate::t!(
+                            "libusb0 管道表未初始化，执行一次 usb_set_configuration({}) 后重新 claim 接口 {}",
+                            ep.configuration,
+                            ep.interface_number
+                        )
                     );
                     let set_rc =
                         unsafe { (api.usb_set_configuration)(handle, ep.configuration as c_int) };
@@ -1267,9 +1274,11 @@ mod win_handles {
                         unsafe {
                             let _ = (api.usb_close)(handle);
                         }
-                        return Err(IscrcpyError::Video(format!(
-                            "usb_set_configuration({}) 失败 (rc={set_rc}): {e2}",
-                            ep.configuration
+                        return Err(IscrcpyError::Video(crate::t!(
+                            "usb_set_configuration({}) 失败 (rc={}): {}",
+                            ep.configuration,
+                            set_rc,
+                            e2
                         )));
                     }
                     rc = unsafe { (api.usb_claim_interface)(handle, ep.interface_number as c_int) };
@@ -1280,9 +1289,11 @@ mod win_handles {
                 unsafe {
                     let _ = (api.usb_close)(handle);
                 }
-                return Err(IscrcpyError::Video(format!(
-                    "claim QuickTime 接口 {} 失败 (rc={rc}): {detail}",
-                    ep.interface_number
+                return Err(IscrcpyError::Video(crate::t!(
+                    "claim QuickTime 接口 {} 失败 (rc={}): {}",
+                    ep.interface_number,
+                    rc,
+                    detail
                 )));
             }
 
@@ -1294,9 +1305,10 @@ mod win_handles {
                     unsafe {
                         let _ = (api.usb_close)(handle);
                     }
-                    return Err(IscrcpyError::Video(format!(
-                        "set_altinterface({}) 失败: {detail}",
-                        ep.alternate_setting
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "set_altinterface({}) 失败: {}",
+                        ep.alternate_setting,
+                        detail
                     )));
                 }
             }
@@ -1308,13 +1320,16 @@ mod win_handles {
             }
 
             log::info!(
-                "已打开 QuickTime USB 接口: cfg={}, intf={}, IN=0x{:02X}({}B), OUT=0x{:02X}({}B)",
-                ep.configuration,
-                ep.interface_number,
-                ep.bulk_in,
-                ep.bulk_in_packet_size,
-                ep.bulk_out,
-                ep.bulk_out_packet_size
+                "{}",
+                crate::t!(
+                    "已打开 QuickTime USB 接口: cfg={}, intf={}, IN={}({}B), OUT={}({}B)",
+                    ep.configuration,
+                    ep.interface_number,
+                    format!("0x{:02X}", ep.bulk_in),
+                    ep.bulk_in_packet_size,
+                    format!("0x{:02X}", ep.bulk_out),
+                    ep.bulk_out_packet_size
+                )
             );
 
             Ok(Self {
@@ -1328,8 +1343,9 @@ mod win_handles {
         /// USBMux (`0xFF/0xFE`) interface so USB HID control coexists with QuickTime video.
         pub fn open_usbmux_coexistent(target_serial: &str, active_qt_cfg: u8) -> Result<Self> {
             let api = api()?;
-            let _guard =
-                API_LOCK.write().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+            let _guard = API_LOCK
+                .write()
+                .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
             let find_deadline = Instant::now() + Duration::from_secs(4);
             let (_dev, handle, mut id) = loop {
                 match unsafe { refresh_and_find_locked(api, target_serial) } {
@@ -1355,7 +1371,7 @@ mod win_handles {
                 unsafe {
                     let _ = (api.usb_close)(handle);
                 }
-                return Err(IscrcpyError::Device(format!(
+                return Err(IscrcpyError::Device(crate::t!(
                     "QuickTime 配置 {} 中未找到 USBMux (0xFE) 接口",
                     active_qt_cfg
                 )));
@@ -1379,9 +1395,11 @@ mod win_handles {
                 unsafe {
                     let _ = (api.usb_close)(handle);
                 }
-                return Err(IscrcpyError::Device(format!(
-                    "claim USBMux 共存接口 {} 失败 (rc={rc}): {detail}",
-                    ep.interface_number
+                return Err(IscrcpyError::Device(crate::t!(
+                    "claim USBMux 共存接口 {} 失败 (rc={}): {}",
+                    ep.interface_number,
+                    rc,
+                    detail
                 )));
             }
 
@@ -1391,13 +1409,16 @@ mod win_handles {
             }
 
             log::info!(
-                "已打开 USBMux 共存接口: cfg={}, intf={}, IN=0x{:02X}({}B), OUT=0x{:02X}({}B)",
-                ep.configuration,
-                ep.interface_number,
-                ep.bulk_in,
-                ep.bulk_in_packet_size,
-                ep.bulk_out,
-                ep.bulk_out_packet_size
+                "{}",
+                crate::t!(
+                    "已打开 USBMux 共存接口: cfg={}, intf={}, IN={}({}B), OUT={}({}B)",
+                    ep.configuration,
+                    ep.interface_number,
+                    format!("0x{:02X}", ep.bulk_in),
+                    ep.bulk_in_packet_size,
+                    format!("0x{:02X}", ep.bulk_out),
+                    ep.bulk_out_packet_size
+                )
             );
 
             Ok(Self {
@@ -1410,8 +1431,9 @@ mod win_handles {
         /// Read up to `dst.len()` bytes from the bulk IN endpoint. Returns `Ok(0)` on timeout.
         pub fn bulk_read(&self, dst: &mut [u8], timeout_ms: u32) -> Result<usize> {
             let api = api()?;
-            let _shared =
-                API_LOCK.read().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+            let _shared = API_LOCK
+                .read()
+                .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
             let size = dst.len().min(i32::MAX as usize) as c_int;
             for attempt in 0..=8 {
                 let rc = unsafe {
@@ -1431,9 +1453,10 @@ mod win_handles {
                     continue;
                 }
                 if rc < 0 {
-                    return Err(IscrcpyError::Video(format!(
-                        "USB bulk_read (0x{:02X}) 失败 (rc={rc}): {}",
-                        self.endpoints.bulk_in,
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "USB bulk_read ({}) 失败 (rc={}): {}",
+                        format!("0x{:02X}", self.endpoints.bulk_in),
+                        rc,
                         strerror(api)
                     )));
                 }
@@ -1445,8 +1468,9 @@ mod win_handles {
         /// Write all bytes (or a zero-length packet when `src.is_empty()`) to the bulk OUT endpoint.
         pub fn bulk_write(&self, src: &[u8], timeout_ms: u32) -> Result<()> {
             let api = api()?;
-            let _shared =
-                API_LOCK.read().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+            let _shared = API_LOCK
+                .read()
+                .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
             if src.is_empty() {
                 // Zero-length packet (ZLP) for USBMux when payload is multiple of wMaxPacketSize
                 let rc = unsafe {
@@ -1459,9 +1483,10 @@ mod win_handles {
                     )
                 };
                 if rc < 0 {
-                    return Err(IscrcpyError::Video(format!(
-                        "USB bulk_write ZLP (0x{:02X}) 失败 (rc={rc}): {}",
-                        self.endpoints.bulk_out,
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "USB bulk_write ZLP ({}) 失败 (rc={}): {}",
+                        format!("0x{:02X}", self.endpoints.bulk_out),
+                        rc,
                         strerror(api)
                     )));
                 }
@@ -1480,9 +1505,10 @@ mod win_handles {
                     )
                 };
                 if rc <= 0 {
-                    return Err(IscrcpyError::Video(format!(
-                        "USB bulk_write (0x{:02X}) 失败 (rc={rc}): {}",
-                        self.endpoints.bulk_out,
+                    return Err(IscrcpyError::Video(crate::t!(
+                        "USB bulk_write ({}) 失败 (rc={}): {}",
+                        format!("0x{:02X}", self.endpoints.bulk_out),
+                        rc,
                         strerror(api)
                     )));
                 }
@@ -1495,8 +1521,9 @@ mod win_handles {
         /// activated device hasn't sent its initial `PING` after ~1s.
         pub fn recover_quicktime_handshake(&self) -> Result<()> {
             let api = api()?;
-            let _guard =
-                API_LOCK.write().map_err(|_| IscrcpyError::Video("libusb0 锁异常".into()))?;
+            let _guard = API_LOCK
+                .write()
+                .map_err(|_| IscrcpyError::Video(crate::t!("libusb0 锁异常")))?;
             let rc = unsafe {
                 (api.usb_control_msg)(
                     self.handle,
@@ -1510,8 +1537,9 @@ mod win_handles {
                 )
             };
             if rc < 0 {
-                return Err(IscrcpyError::Video(format!(
-                    "QuickTime recover_handshake (0x40/0x40) 失败 (rc={rc}): {}",
+                return Err(IscrcpyError::Video(crate::t!(
+                    "QuickTime recover_handshake (0x40/0x40) 失败 (rc={}): {}",
+                    rc,
                     strerror(api)
                 )));
             }
@@ -1548,30 +1576,43 @@ mod win_handles {
         expected_qt_cfg: u8,
     ) -> Result<()> {
         let exe = std::env::current_exe()
-            .map_err(|e| IscrcpyError::Video(format!("无法定位当前可执行文件: {e}")))?;
+            .map_err(|e| IscrcpyError::Video(crate::t!("无法定位当前可执行文件: {}", e)))?;
         let op = if activate { "activate" } else { "restore" };
         log::info!(
-            "正在隔离子进程执行 USB 配置切换: op={op}, serial={serial}, expected_qt_cfg={expected_qt_cfg}"
+            "{}",
+            crate::t!(
+                "正在隔离子进程执行 USB 配置切换: op={}, serial={}, expected_qt_cfg={}",
+                op,
+                serial,
+                expected_qt_cfg
+            )
         );
         let out = std::process::Command::new(&exe)
             .args(["usb-switch", op, serial, &expected_qt_cfg.to_string()])
             .output()
-            .map_err(|e| IscrcpyError::Video(format!("启动 usb-switch 子进程失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Video(crate::t!("启动 usb-switch 子进程失败: {}", e)))?;
 
         let code = out.status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
         log::info!(
-            "usb-switch({op}) 退出码={code} | stdout={} | stderr={}",
-            stdout.trim(),
-            stderr.trim()
+            "{}",
+            crate::t!(
+                "usb-switch({}) 退出码={} | stdout={} | stderr={}",
+                op,
+                code,
+                stdout.trim(),
+                stderr.trim()
+            )
         );
         // Exit 0 = switched and PnP stabilized; Exit 20 = already in desired configuration
         if code == 0 || code == 20 {
             return Ok(());
         }
-        Err(IscrcpyError::Video(format!(
-            "USB 配置切换 ({op}) 失败 (exit={code}): {}",
+        Err(IscrcpyError::Video(crate::t!(
+            "USB 配置切换 ({}) 失败 (exit={}): {}",
+            op,
+            code,
             if !stderr.trim().is_empty() {
                 stderr.trim().to_string()
             } else {
@@ -1891,12 +1932,16 @@ pub struct LibUsb0InterfaceHandle;
 
 #[cfg(not(windows))]
 pub fn probe_apple_device(_target_serial: &str) -> Result<AppleUsbIdentity> {
-    Err(IscrcpyError::Unsupported("QuickTime libusb0 后端目前仅实现于 Windows".into()))
+    Err(IscrcpyError::Unsupported(crate::t!(
+        "QuickTime libusb0 后端目前仅实现于 Windows"
+    )))
 }
 
 #[cfg(not(windows))]
 pub fn run_isolated_config_switch(_activate: bool, _serial: &str, _expected_qt_cfg: u8) -> Result<()> {
-    Err(IscrcpyError::Unsupported("QuickTime libusb0 后端目前仅实现于 Windows".into()))
+    Err(IscrcpyError::Unsupported(crate::t!(
+        "QuickTime libusb0 后端目前仅实现于 Windows"
+    )))
 }
 
 #[cfg(not(windows))]

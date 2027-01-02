@@ -64,6 +64,7 @@ jobs:
           Copy-Item "$targetDir/iscrcpy.exe" "$stage/iscrcpy.exe"
           Copy-Item "$targetDir/iscrcpy_core.dll" "$stage/iscrcpy_core.dll"
           Copy-Item "README.md" "$stage/README.md"
+          Copy-Item "README.zh-CN.md" "$stage/README.zh-CN.md"
           if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/LICENSE" }
 
           Copy-Item "scripts" "$stage/scripts" -Recurse
@@ -104,7 +105,7 @@ jobs:
           $sha = "${{ github.sha }}"
           $shortSha = $sha.Substring(0, 7)
           $title = "iScrcpy latest ($shortSha)"
-          $notes = "每次构建自动更新此 Release（commit $sha）。`n`n- iscrcpy-windows-x86_64.zip：完整便携包（含 iscrcpy_core.dll、scripts 驱动脚本与 drivers 驱动文件，推荐下载，解压后直接运行 iscrcpy.exe）`n- iscrcpy.exe：单文件主程序（脱离便携包目录时无法自动安装 USB 滤镜驱动）"
+          $notes = "This Release is updated automatically on every build (commit $sha). This build adds bilingual UI support (Chinese / English, auto-detected from the system, `--lang zh|en` to override).`n`n- iscrcpy-windows-x86_64.zip: full portable package (iscrcpy_core.dll + driver scripts + driver files; recommended — unzip and run iscrcpy.exe)`n- iscrcpy.exe: standalone executable (automatic USB filter driver install is unavailable without the driver scripts)`n`n每次构建自动更新此 Release（commit $sha）。本次构建新增中英双语界面（按系统语言自动选择，可用 `--lang zh|en` 覆盖）。`n- iscrcpy-windows-x86_64.zip：完整便携包（含 iscrcpy_core.dll、scripts 驱动脚本与 drivers 驱动文件，推荐下载）`n- iscrcpy.exe：单文件主程序（脱离便携包目录时无法自动安装 USB 滤镜驱动）"
           git tag -f $tag $sha
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git push origin $tag --force

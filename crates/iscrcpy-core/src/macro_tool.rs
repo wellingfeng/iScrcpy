@@ -317,7 +317,7 @@ impl MacroFile {
             }
         }
         let text = serde_json::to_string_pretty(self)
-            .map_err(|e| IscrcpyError::Config(format!("序列化宏失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Config(crate::t!("序列化宏失败: {}", e)))?;
         std::fs::write(path, text)?;
         Ok(())
     }
@@ -325,11 +325,12 @@ impl MacroFile {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let text = std::fs::read_to_string(path.as_ref())?;
         let m: Self = serde_json::from_str(&text)
-            .map_err(|e| IscrcpyError::Config(format!("解析宏文件失败: {e}")))?;
+            .map_err(|e| IscrcpyError::Config(crate::t!("解析宏文件失败: {}", e)))?;
         if m.version > MACRO_VERSION {
-            return Err(IscrcpyError::Config(format!(
+            return Err(IscrcpyError::Config(crate::t!(
                 "不支持的宏版本 {}（当前支持 {}）",
-                m.version, MACRO_VERSION
+                m.version,
+                MACRO_VERSION
             )));
         }
         Ok(m)
